@@ -194,6 +194,30 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
   }
 }
 
+class TopicSuggestModal extends FuzzySuggestModal<string> {
+  constructor(
+    app: App,
+    private topics: string[],
+    private onChooseTopic: (topic: string) => void,
+  ) {
+    super(app);
+    this.setPlaceholder("Select a topic...");
+    this.emptyStateText = "No matching topic";
+  }
+
+  getItems(): string[] {
+    return this.topics;
+  }
+
+  getItemText(topic: string): string {
+    return topic;
+  }
+
+  onChooseItem(topic: string): void {
+    this.onChooseTopic(topic);
+  }
+}
+
 const dayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const monthShort = [
   "Jan",
@@ -416,6 +440,15 @@ export default class MyPlugin extends Plugin {
   }
 
   async generateTopicListing(startDate: string): Promise<TFile> {
+    const topics = this.getLogTopics(startDate);
+
+    const content = topics.map((topic) => `- ${topic}`).join("\n");
+    const output = content.length === 0 ? "" : `${content}\n`;
+    const outputPath = `${uuidv4()}.md`;
+    return this.app.vault.create(outputPath, output);
+  }
+
+  getLogTopics(startDate: string): string[] {
     Assert.True(
       Helper.isDate(startDate),
       `Expected date format yyyy-mm-dd, got: ${startDate}`,
@@ -433,13 +466,9 @@ export default class MyPlugin extends Plugin {
       }
     }
 
-    const content = Array.from(topics)
-      .sort((left, right) => left.localeCompare(right))
-      .map((topic) => `- ${topic}`)
-      .join("\n");
-    const output = content.length === 0 ? "" : `${content}\n`;
-    const outputPath = `${uuidv4()}.md`;
-    return this.app.vault.create(outputPath, output);
+    return Array.from(topics).sort((left, right) =>
+      left.localeCompare(right),
+    );
   }
 
   isHeadingAliasFile(file: TFile): boolean {
@@ -843,25 +872,31 @@ export default class MyPlugin extends Plugin {
 
     this.addCommand({
       id: "generate-mysticism-topic-index",
-      name: "Generate Mysticism Topic Index",
-      callback: async () => {
-        try {
-          const file = await this.generateTopicIndex(
-            "2026-01-01",
-            "citadel",
-          );
-          new Notice(`Generated topic index: ${file.path}`);
-        } catch (error) {
-          console.error(
-            "Unable to generate mysticism topic index",
-            error,
-          );
-          new Notice(
-            error instanceof Error
-              ? error.message
-              : "Unable to generate mysticism topic index",
-          );
+      name: "Generate Topic Index",
+      callback: () => {
+        const topics = this.getLogTopics("2026-01-01");
+        if (topics.length === 0) {
+          new Notice("No topics found since 2026-01-01");
+          return;
         }
+
+        new TopicSuggestModal(this.app, topics, async (topic) => {
+          try {
+            const file = await this.generateTopicIndex(
+              "2026-01-01",
+              topic,
+            );
+            this.openViewInNewTabIfNotOpened(file.path);
+            new Notice(`Generated topic index: ${file.path}`);
+          } catch (error) {
+            console.error("Unable to generate topic index", error);
+            new Notice(
+              error instanceof Error
+                ? error.message
+                : "Unable to generate topic index",
+            );
+          }
+        }).open();
       },
     });
 
