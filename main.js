@@ -83,6 +83,9 @@ var v4_default = v4;
 
 // main.ts
 var INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
+var LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS = /* @__PURE__ */ new Set([
+  // Add node UUIDs here.
+]);
 var NAMED_LINK_TYPES = ["asset", "source", "push", "pull"];
 function normalizeHeadingText(heading) {
   return heading.trim().replace(/[ \t]+#+[ \t]*$/, "").trim();
@@ -137,6 +140,78 @@ function appendTopicHeading(markdown, topic) {
   }
   return `${markdown}${separator}### ${topic}${newline}`;
 }
+function getMarkdownSections(markdown, level, heading) {
+  const headings = getMarkdownHeadings(markdown);
+  return headings.filter(
+    (candidate) => candidate.level === level && candidate.heading === heading
+  ).map((candidate) => {
+    var _a;
+    const nextHeading = headings.find(
+      (next) => next.line > candidate.line && next.level <= candidate.level
+    );
+    return {
+      headingLine: candidate.line,
+      contentStartLine: candidate.line + 1,
+      contentEndLine: (_a = nextHeading == null ? void 0 : nextHeading.line) != null ? _a : markdown.split(/\r?\n/).length
+    };
+  });
+}
+function parseTaskWikiLinkList(lines) {
+  const links = [];
+  for (const line of lines) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const task = /^- \[( |x)\] (\[\[[^\]\r\n]+\]\])$/.exec(line);
+    if (task === null) {
+      return null;
+    }
+    links.push({ link: task[2], checked: task[1] === "x" });
+  }
+  return links;
+}
+function parseWikiLink(link) {
+  const match = /^\[\[([^\]\r\n]+)\]\]$/.exec(link);
+  if (match === null) {
+    return null;
+  }
+  const separator = match[1].indexOf("|");
+  if (separator === -1) {
+    return { target: match[1].trim(), alias: void 0 };
+  }
+  return {
+    target: match[1].slice(0, separator).trim(),
+    alias: match[1].slice(separator + 1).trim()
+  };
+}
+function replaceMarkdownSectionContent(markdown, section, replacement) {
+  const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const hadFinalNewline = markdown.endsWith(newline);
+  const lines = markdown.split(/\r?\n/);
+  if (hadFinalNewline) {
+    lines.pop();
+  }
+  const contentEndLine = Math.min(section.contentEndLine, lines.length);
+  const nextLines = [...replacement];
+  if (contentEndLine < lines.length) {
+    nextLines.push("");
+  }
+  lines.splice(
+    section.contentStartLine,
+    contentEndLine - section.contentStartLine,
+    ...nextLines
+  );
+  const result = lines.join(newline);
+  return hadFinalNewline ? `${result}${newline}` : result;
+}
+function appendLogsSection(markdown, links) {
+  const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+  let separator = "";
+  if (markdown.length > 0 && !markdown.endsWith(newline + newline)) {
+    separator = markdown.endsWith(newline) ? newline : newline + newline;
+  }
+  return `${markdown}${separator}## logs${newline}${links.join(newline)}${newline}`;
+}
 function findFirstWikiLink(line, lineNumber) {
   const match = /!?\[\[[^\]\r\n]+\]\]/.exec(line);
   if (match === null) {
@@ -185,10 +260,11 @@ var NamedLinkSuggestModal = class extends import_obsidian.FuzzySuggestModal {
   }
 };
 var IndexLinkSuggestModal = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, entries, sourcePath) {
+  constructor(app, entries, sourcePath, onChooseEntry) {
     super(app);
     this.entries = entries;
     this.sourcePath = sourcePath;
+    this.onChooseEntry = onChooseEntry;
     this.setPlaceholder("Search index links...");
     this.emptyStateText = "No matching index link";
   }
@@ -243,6 +319,10 @@ var IndexLinkSuggestModal = class extends import_obsidian.FuzzySuggestModal {
     node.openFile(f, { active: true });
   }
   onChooseItem(item) {
+    if (this.onChooseEntry !== void 0) {
+      this.onChooseEntry(item);
+      return;
+    }
     this.openViewInNewTabIfNotOpened(`${item.target}.md`);
   }
 };
@@ -400,6 +480,191 @@ var MyPlugin = class extends import_obsidian.Plugin {
       entries.set(`${entry.target}\0${entry.alias}`, entry);
     }
     return Array.from(entries.values());
+  }
+  resolveIndexNode(entry) {
+    const linktext = (0, import_obsidian.parseLinktext)(entry.target);
+    const file = this.app.metadataCache.getFirstLinkpathDest(
+      linktext.path,
+      INDEX_NOTE_PATH
+    );
+    if (!(file instanceof import_obsidian.TFile) || file.extension !== "md") {
+      new import_obsidian.Notice(`Index node not found: ${entry.alias}`);
+      return null;
+    }
+    return file;
+  }
+  isExcludedIndexNode(entry) {
+    var _a;
+    const linktext = (0, import_obsidian.parseLinktext)(entry.target);
+    const file = this.app.metadataCache.getFirstLinkpathDest(
+      linktext.path,
+      INDEX_NOTE_PATH
+    );
+    if (file instanceof import_obsidian.TFile) {
+      return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(file.basename);
+    }
+    const filename = (_a = linktext.path.split("/").pop()) != null ? _a : "";
+    const basename = filename.replace(/\.md$/i, "");
+    return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
+  }
+  getLogLinkDate(link, sourcePath) {
+    const parsed = parseWikiLink(link);
+    if (parsed === null) {
+      return void 0;
+    }
+    if (parsed.alias !== void 0 && Helper.isDate(parsed.alias)) {
+      return parsed.alias;
+    }
+    const linktext = (0, import_obsidian.parseLinktext)(parsed.target);
+    const file = this.app.metadataCache.getFirstLinkpathDest(
+      linktext.path,
+      sourcePath
+    );
+    if (!(file instanceof import_obsidian.TFile)) {
+      return void 0;
+    }
+    const cache = this.app.metadataCache.getFileCache(file);
+    const date = cache === null || cache === void 0 ? void 0 : this.getFirstHeadingAlias(cache);
+    return date !== void 0 && Helper.isDate(date) ? date : void 0;
+  }
+  updateNodeLogs(nodeFile, markdown, newLink, newLinkDate) {
+    var _a;
+    const sections = getMarkdownSections(markdown, 2, "logs");
+    if (sections.length > 1) {
+      throw new ValidationError(
+        "Multiple ## logs sections found; the node was not changed"
+      );
+    }
+    let existingLinks = [];
+    if (sections.length === 1) {
+      const lines = markdown.split(/\r?\n/).slice(
+        sections[0].contentStartLine,
+        sections[0].contentEndLine
+      );
+      const parsedList = parseTaskWikiLinkList(lines);
+      if (parsedList === null) {
+        throw new ValidationError(
+          "Every item under ## logs must be exactly '- [ ] [[wikilink]]' or '- [x] [[wikilink]]'; the node was not changed"
+        );
+      }
+      existingLinks = parsedList;
+    }
+    const linksByTarget = /* @__PURE__ */ new Map();
+    for (const task of existingLinks) {
+      const parsed = parseWikiLink(task.link);
+      const date = this.getLogLinkDate(task.link, nodeFile.path);
+      if (parsed === null || date === void 0) {
+        throw new ValidationError(
+          `Unable to determine the date of log link: ${task.link}`
+        );
+      }
+      linksByTarget.set(parsed.target, {
+        text: task.link,
+        date,
+        checked: task.checked
+      });
+    }
+    const parsedNewLink = parseWikiLink(newLink);
+    Assert.True(parsedNewLink !== null, `Invalid log link: ${newLink}`);
+    const existingNewLink = linksByTarget.get(parsedNewLink.target);
+    linksByTarget.set(parsedNewLink.target, {
+      text: newLink,
+      date: newLinkDate,
+      checked: (_a = existingNewLink == null ? void 0 : existingNewLink.checked) != null ? _a : false
+    });
+    const renderedLinks = Array.from(linksByTarget.values()).sort(
+      (left, right) => right.date.localeCompare(left.date) || left.text.localeCompare(right.text)
+    ).map(
+      (entry) => `- [${entry.checked ? "x" : " "}] ${entry.text}`
+    );
+    if (sections.length === 0) {
+      return appendLogsSection(markdown, renderedLinks);
+    }
+    return replaceMarkdownSectionContent(
+      markdown,
+      sections[0],
+      renderedLinks
+    );
+  }
+  async linkTopicToNode(logFile, logDate, topic, node) {
+    const logMarkdown = await this.app.vault.read(logFile);
+    if (this.getLogEntryDate(logFile, logMarkdown) !== logDate) {
+      new import_obsidian.Notice("The current log entry is no longer valid");
+      return;
+    }
+    if (!this.getTopicsFromMarkdown(logMarkdown).includes(topic)) {
+      new import_obsidian.Notice(`Topic no longer exists in the log entry: ${topic}`);
+      return;
+    }
+    if (!Helper.isUUID(logFile.basename)) {
+      new import_obsidian.Notice(`Log entry filename is not a UUID: ${logFile.basename}`);
+      return;
+    }
+    if (topic.includes("|") || topic.includes("]")) {
+      new import_obsidian.Notice(`Topic cannot be used in a wikilink: ${topic}`);
+      return;
+    }
+    const nodeFile = this.resolveIndexNode(node);
+    if (nodeFile === null) {
+      return;
+    }
+    if (LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(nodeFile.basename)) {
+      return;
+    }
+    const newLink = `[[${logFile.basename}#${topic}|${logDate}]]`;
+    await this.app.vault.process(
+      nodeFile,
+      (markdown) => this.updateNodeLogs(nodeFile, markdown, newLink, logDate)
+    );
+    new import_obsidian.Notice(`Linked topic "${topic}" to "${node.alias}"`);
+  }
+  async showLinkTopicToNodePicker() {
+    const logFile = this.app.workspace.getActiveFile();
+    if (!(logFile instanceof import_obsidian.TFile)) {
+      new import_obsidian.Notice("This command must be run from a log entry");
+      return;
+    }
+    const logMarkdown = await this.app.vault.cachedRead(logFile);
+    const logDate = this.getLogEntryDate(logFile, logMarkdown);
+    if (logDate === void 0) {
+      new import_obsidian.Notice(
+        "A log entry must be a dated Markdown note under Notes/"
+      );
+      return;
+    }
+    const topics = this.getTopicsFromMarkdown(logMarkdown);
+    if (topics.length === 0) {
+      new import_obsidian.Notice("No topics found in the current log entry");
+      return;
+    }
+    new TopicSuggestModal(this.app, topics, (topic) => {
+      const indexEntries = this.getIndexLinkEntries();
+      if (indexEntries === null) {
+        return;
+      }
+      const nodes = indexEntries.filter(
+        (entry) => !this.isExcludedIndexNode(entry)
+      );
+      if (nodes.length === 0) {
+        new import_obsidian.Notice("No nodes found in the index");
+        return;
+      }
+      new IndexLinkSuggestModal(
+        this.app,
+        nodes,
+        INDEX_NOTE_PATH,
+        (node) => {
+          this.linkTopicToNode(logFile, logDate, topic, node).catch(
+            (error) => {
+              console.error("Unable to link topic to node", error);
+              new import_obsidian.Notice(
+                error instanceof Error ? error.message : "Unable to link topic to node"
+              );
+            }
+          );
+        }
+      ).open();
+    }).open();
   }
   async generateTopicIndex(startDate, topic) {
     Assert.True(
@@ -1398,6 +1663,18 @@ created_at: "${createdAt}"
           console.error("Unable to show log topic picker", error);
           new import_obsidian.Notice(
             error instanceof Error ? error.message : "Unable to show log topic picker"
+          );
+        });
+      }
+    });
+    this.addCommand({
+      id: "link-topic-to-node",
+      name: "Link Topic to Node",
+      callback: () => {
+        this.showLinkTopicToNodePicker().catch((error) => {
+          console.error("Unable to show topic and node pickers", error);
+          new import_obsidian.Notice(
+            error instanceof Error ? error.message : "Unable to show topic and node pickers"
           );
         });
       }
