@@ -19,6 +19,7 @@ import {
 import { v4 as uuidv4, v1 as uuidv1 } from "uuid";
 
 const INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
+const PLANNING_DOSHA_TEMPLATE_ALIAS = "template planning dosha";
 const LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS = new Set<string>([
   // Add node UUIDs here.
 ]);
@@ -111,9 +112,7 @@ function getMarkdownHeadings(markdown: string): MarkdownHeading[] {
       continue;
     }
 
-    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)[ \t]*|[ \t]*)$/.exec(
-      line,
-    );
+    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)[ \t]*|[ \t]*)$/.exec(line);
     if (match === null) {
       continue;
     }
@@ -162,6 +161,31 @@ function getMarkdownSections(
           nextHeading?.line ?? markdown.split(/\r?\n/).length,
       };
     });
+}
+
+function getContentSections(markdown: string): MarkdownSection[] {
+  return [
+    ...getMarkdownSections(markdown, 2, "content"),
+    ...getMarkdownSections(markdown, 2, "Content"),
+  ].sort((left, right) => left.headingLine - right.headingLine);
+}
+
+function getMarkdownSectionContent(
+  markdown: string,
+  section: MarkdownSection,
+): string {
+  const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const lines = markdown
+    .split(/\r?\n/)
+    .slice(section.contentStartLine, section.contentEndLine);
+
+  while (lines.length > 0 && lines[0].trim() === "") {
+    lines.shift();
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  return lines.join(newline);
 }
 
 function parseTaskWikiLinkList(lines: string[]): TaskWikiLink[] | null {
@@ -628,6 +652,110 @@ export default class MyPlugin extends Plugin {
     return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
   }
 
+  async insertIndexTemplate(templateAlias: string): Promise<void> {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const actionFile = view?.file;
+    if (
+      view === null ||
+      !(actionFile instanceof TFile) ||
+      actionFile.extension !== "md" ||
+      !actionFile.path.startsWith(`${Paths.Actions}/`)
+    ) {
+      new Notice(
+        "This command must be run from a Markdown action under Actions/",
+      );
+      return;
+    }
+
+    const nodes = this.getIndexLinkEntries();
+    if (nodes === null) {
+      return;
+    }
+    const templateEntries = nodes.filter(
+      (entry) => entry.alias === templateAlias,
+    );
+    if (templateEntries.length === 0) {
+      new Notice(`Template not found in index: ${templateAlias}`);
+      return;
+    }
+    if (templateEntries.length > 1) {
+      new Notice(`Multiple templates found in index: ${templateAlias}`);
+      return;
+    }
+
+    const templateFile = this.resolveIndexNode(templateEntries[0]);
+    if (templateFile === null) {
+      return;
+    }
+    if (!Helper.isUUID(templateFile.basename)) {
+      new Notice(
+        `Template node filename is not a UUID: ${templateFile.basename}`,
+      );
+      return;
+    }
+
+    const templateMarkdown = await this.app.vault.cachedRead(templateFile);
+    const templateSections = getContentSections(templateMarkdown);
+    if (templateSections.length === 0) {
+      new Notice(
+        `Template does not contain ## content or ## Content: ${templateAlias}`,
+      );
+      return;
+    }
+    if (templateSections.length > 1) {
+      new Notice(
+        `Template contains multiple content sections: ${templateAlias}`,
+      );
+      return;
+    }
+    const templateContent = getMarkdownSectionContent(
+      templateMarkdown,
+      templateSections[0],
+    );
+
+    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (activeView !== view || activeView.file?.path !== actionFile.path) {
+      new Notice("The active action changed before template insertion");
+      return;
+    }
+
+    const editor = view.editor;
+    const actionMarkdown = editor.getValue();
+    const actionSections = getContentSections(actionMarkdown);
+    if (actionSections.length === 0) {
+      new Notice("The current action does not contain ## content");
+      return;
+    }
+    if (actionSections.length > 1) {
+      new Notice("The current action contains multiple content sections");
+      return;
+    }
+
+    const headingLine = actionSections[0].headingLine;
+    const newline = actionMarkdown.includes("\r\n") ? "\r\n" : "\n";
+    const content = templateContent.replace(/\r?\n/g, newline);
+    if (headingLine < editor.lastLine()) {
+      editor.replaceRange(
+        content.length > 0
+          ? `${newline}${content}${newline}`
+          : newline,
+        { line: headingLine + 1, ch: 0 },
+      );
+    } else {
+      editor.replaceRange(
+        content.length > 0
+          ? `${newline}${newline}${content}`
+          : `${newline}${newline}`,
+        { line: headingLine, ch: editor.getLine(headingLine).length },
+      );
+    }
+
+    const cursor = { line: headingLine + 1, ch: 0 };
+    editor.setCursor(cursor);
+    editor.scrollIntoView({ from: cursor, to: cursor }, true);
+    editor.focus();
+  }
+
   getLogLinkDate(link: string, sourcePath: string): string | undefined {
     const parsed = parseWikiLink(link);
     if (parsed === null) {
@@ -669,10 +797,12 @@ export default class MyPlugin extends Plugin {
 
     let existingLinks: TaskWikiLink[] = [];
     if (sections.length === 1) {
-      const lines = markdown.split(/\r?\n/).slice(
-        sections[0].contentStartLine,
-        sections[0].contentEndLine,
-      );
+      const lines = markdown
+        .split(/\r?\n/)
+        .slice(
+          sections[0].contentStartLine,
+          sections[0].contentEndLine,
+        );
       const parsedList = parseTaskWikiLinkList(lines);
       if (parsedList === null) {
         throw new ValidationError(
@@ -716,10 +846,7 @@ export default class MyPlugin extends Plugin {
           right.date.localeCompare(left.date) ||
           left.text.localeCompare(right.text),
       )
-      .map(
-        (entry) =>
-          `- [${entry.checked ? "x" : " "}] ${entry.text}`,
-      );
+      .map((entry) => `- [${entry.checked ? "x" : " "}] ${entry.text}`);
 
     if (sections.length === 0) {
       return appendLogsSection(markdown, renderedLinks);
@@ -812,7 +939,10 @@ export default class MyPlugin extends Plugin {
         (node) => {
           this.linkTopicToNode(logFile, logDate, topic, node).catch(
             (error) => {
-              console.error("Unable to link topic to node", error);
+              console.error(
+                "Unable to link topic to node",
+                error,
+              );
               new Notice(
                 error instanceof Error
                   ? error.message
@@ -939,9 +1069,7 @@ export default class MyPlugin extends Plugin {
     const title = getMarkdownHeadings(markdown).find(
       (heading) => heading.level === 1,
     )?.heading;
-    return title !== undefined && Helper.isDate(title)
-      ? title
-      : undefined;
+    return title !== undefined && Helper.isDate(title) ? title : undefined;
   }
 
   isLogEntry(file: TFile, markdown: string): boolean {
@@ -1059,7 +1187,9 @@ export default class MyPlugin extends Plugin {
         }
 
         if (
-          this.getTopicsFromMarkdown(content).includes(normalizedTopic)
+          this.getTopicsFromMarkdown(content).includes(
+            normalizedTopic,
+          )
         ) {
           return content;
         }
@@ -2105,7 +2235,10 @@ export default class MyPlugin extends Plugin {
       name: "Link Topic to Node",
       callback: () => {
         this.showLinkTopicToNodePicker().catch((error) => {
-          console.error("Unable to show topic and node pickers", error);
+          console.error(
+            "Unable to show topic and node pickers",
+            error,
+          );
           new Notice(
             error instanceof Error
               ? error.message
@@ -2234,9 +2367,18 @@ export default class MyPlugin extends Plugin {
     this.addCommand({
       id: "generate-action",
       name: "Generate Action",
-      // @ts-ignore
       callback: () => {
-        this.action();
+        this.generateActionFromTemplate().catch((error) => {
+          console.error(
+            "Unable to generate action from template",
+            error,
+          );
+          new Notice(
+            error instanceof Error
+              ? error.message
+              : "Unable to generate action from template",
+          );
+        });
       },
     });
 
@@ -2805,7 +2947,12 @@ export default class MyPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  action() {
+  async generateActionFromTemplate(): Promise<void> {
+    await this.action();
+    await this.insertIndexTemplate(PLANNING_DOSHA_TEMPLATE_ALIAS);
+  }
+
+  async action(): Promise<TFile> {
     const dt = new Date();
     const note = {
       uuid: uuidv4(),
@@ -2815,19 +2962,17 @@ export default class MyPlugin extends Plugin {
     };
 
     note.path = `${Paths.Actions}/${note.uuid}.md`;
-    note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# \n## content\n`;
+    note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# \n## content\n\n`;
 
-    const f = this.app.vault.create(note.path, note.data).then((f) => {
-      return f;
-    });
+    const file = await this.app.vault.create(note.path, note.data);
     const active = this.app.workspace.getLeaf();
     // @ts-ignore
     const root = active.parent;
     this.app.workspace.createLeafInParent(root, root.children.length + 1);
     const leaf = root.children[root.children.length - 1];
-    f.then((file) => {
-      leaf.openFile(file, { active: true });
-    });
+    await leaf.openFile(file, { active: true });
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    return file;
   }
 
   verbatim(name?: string) {

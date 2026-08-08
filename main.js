@@ -83,6 +83,7 @@ var v4_default = v4;
 
 // main.ts
 var INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
+var PLANNING_DOSHA_TEMPLATE_ALIAS = "template planning dosha";
 var LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS = /* @__PURE__ */ new Set([
   // Add node UUIDs here.
 ]);
@@ -118,9 +119,7 @@ function getMarkdownHeadings(markdown) {
       fenceLength = fence[1].length;
       continue;
     }
-    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)[ \t]*|[ \t]*)$/.exec(
-      line
-    );
+    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)[ \t]*|[ \t]*)$/.exec(line);
     if (match === null) {
       continue;
     }
@@ -155,6 +154,23 @@ function getMarkdownSections(markdown, level, heading) {
       contentEndLine: (_a = nextHeading == null ? void 0 : nextHeading.line) != null ? _a : markdown.split(/\r?\n/).length
     };
   });
+}
+function getContentSections(markdown) {
+  return [
+    ...getMarkdownSections(markdown, 2, "content"),
+    ...getMarkdownSections(markdown, 2, "Content")
+  ].sort((left, right) => left.headingLine - right.headingLine);
+}
+function getMarkdownSectionContent(markdown, section) {
+  const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const lines = markdown.split(/\r?\n/).slice(section.contentStartLine, section.contentEndLine);
+  while (lines.length > 0 && lines[0].trim() === "") {
+    lines.shift();
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  return lines.join(newline);
 }
 function parseTaskWikiLinkList(lines) {
   const links = [];
@@ -507,6 +523,94 @@ var MyPlugin = class extends import_obsidian.Plugin {
     const basename = filename.replace(/\.md$/i, "");
     return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
   }
+  async insertIndexTemplate(templateAlias) {
+    var _a;
+    const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+    const actionFile = view == null ? void 0 : view.file;
+    if (view === null || !(actionFile instanceof import_obsidian.TFile) || actionFile.extension !== "md" || !actionFile.path.startsWith(`${Paths.Actions}/`)) {
+      new import_obsidian.Notice(
+        "This command must be run from a Markdown action under Actions/"
+      );
+      return;
+    }
+    const nodes = this.getIndexLinkEntries();
+    if (nodes === null) {
+      return;
+    }
+    const templateEntries = nodes.filter(
+      (entry) => entry.alias === templateAlias
+    );
+    if (templateEntries.length === 0) {
+      new import_obsidian.Notice(`Template not found in index: ${templateAlias}`);
+      return;
+    }
+    if (templateEntries.length > 1) {
+      new import_obsidian.Notice(`Multiple templates found in index: ${templateAlias}`);
+      return;
+    }
+    const templateFile = this.resolveIndexNode(templateEntries[0]);
+    if (templateFile === null) {
+      return;
+    }
+    if (!Helper.isUUID(templateFile.basename)) {
+      new import_obsidian.Notice(
+        `Template node filename is not a UUID: ${templateFile.basename}`
+      );
+      return;
+    }
+    const templateMarkdown = await this.app.vault.cachedRead(templateFile);
+    const templateSections = getContentSections(templateMarkdown);
+    if (templateSections.length === 0) {
+      new import_obsidian.Notice(
+        `Template does not contain ## content or ## Content: ${templateAlias}`
+      );
+      return;
+    }
+    if (templateSections.length > 1) {
+      new import_obsidian.Notice(
+        `Template contains multiple content sections: ${templateAlias}`
+      );
+      return;
+    }
+    const templateContent = getMarkdownSectionContent(
+      templateMarkdown,
+      templateSections[0]
+    );
+    const activeView = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+    if (activeView !== view || ((_a = activeView.file) == null ? void 0 : _a.path) !== actionFile.path) {
+      new import_obsidian.Notice("The active action changed before template insertion");
+      return;
+    }
+    const editor = view.editor;
+    const actionMarkdown = editor.getValue();
+    const actionSections = getContentSections(actionMarkdown);
+    if (actionSections.length === 0) {
+      new import_obsidian.Notice("The current action does not contain ## content");
+      return;
+    }
+    if (actionSections.length > 1) {
+      new import_obsidian.Notice("The current action contains multiple content sections");
+      return;
+    }
+    const headingLine = actionSections[0].headingLine;
+    const newline = actionMarkdown.includes("\r\n") ? "\r\n" : "\n";
+    const content = templateContent.replace(/\r?\n/g, newline);
+    if (headingLine < editor.lastLine()) {
+      editor.replaceRange(
+        content.length > 0 ? `${newline}${content}${newline}` : newline,
+        { line: headingLine + 1, ch: 0 }
+      );
+    } else {
+      editor.replaceRange(
+        content.length > 0 ? `${newline}${newline}${content}` : `${newline}${newline}`,
+        { line: headingLine, ch: editor.getLine(headingLine).length }
+      );
+    }
+    const cursor = { line: headingLine + 1, ch: 0 };
+    editor.setCursor(cursor);
+    editor.scrollIntoView({ from: cursor, to: cursor }, true);
+    editor.focus();
+  }
   getLogLinkDate(link, sourcePath) {
     const parsed = parseWikiLink(link);
     if (parsed === null) {
@@ -574,9 +678,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
     });
     const renderedLinks = Array.from(linksByTarget.values()).sort(
       (left, right) => right.date.localeCompare(left.date) || left.text.localeCompare(right.text)
-    ).map(
-      (entry) => `- [${entry.checked ? "x" : " "}] ${entry.text}`
-    );
+    ).map((entry) => `- [${entry.checked ? "x" : " "}] ${entry.text}`);
     if (sections.length === 0) {
       return appendLogsSection(markdown, renderedLinks);
     }
@@ -656,7 +758,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
         (node) => {
           this.linkTopicToNode(logFile, logDate, topic, node).catch(
             (error) => {
-              console.error("Unable to link topic to node", error);
+              console.error(
+                "Unable to link topic to node",
+                error
+              );
               new import_obsidian.Notice(
                 error instanceof Error ? error.message : "Unable to link topic to node"
               );
@@ -854,7 +959,9 @@ created_at: "${createdAt}"
             "Today's log entry is no longer valid"
           );
         }
-        if (this.getTopicsFromMarkdown(content).includes(normalizedTopic)) {
+        if (this.getTopicsFromMarkdown(content).includes(
+          normalizedTopic
+        )) {
           return content;
         }
         created = true;
@@ -1672,7 +1779,10 @@ created_at: "${createdAt}"
       name: "Link Topic to Node",
       callback: () => {
         this.showLinkTopicToNodePicker().catch((error) => {
-          console.error("Unable to show topic and node pickers", error);
+          console.error(
+            "Unable to show topic and node pickers",
+            error
+          );
           new import_obsidian.Notice(
             error instanceof Error ? error.message : "Unable to show topic and node pickers"
           );
@@ -1783,9 +1893,16 @@ created_at: "${createdAt}"
     this.addCommand({
       id: "generate-action",
       name: "Generate Action",
-      // @ts-ignore
       callback: () => {
-        this.action();
+        this.generateActionFromTemplate().catch((error) => {
+          console.error(
+            "Unable to generate action from template",
+            error
+          );
+          new import_obsidian.Notice(
+            error instanceof Error ? error.message : "Unable to generate action from template"
+          );
+        });
       }
     });
     this.addCommand({
@@ -2253,7 +2370,11 @@ created_at: "${createdAt}"
   async saveSettings() {
     await this.saveData(this.settings);
   }
-  action() {
+  async generateActionFromTemplate() {
+    await this.action();
+    await this.insertIndexTemplate(PLANNING_DOSHA_TEMPLATE_ALIAS);
+  }
+  async action() {
     const dt = new Date();
     const note = {
       uuid: v4_default(),
@@ -2268,17 +2389,16 @@ created_at: "${note.created_at}"
 ---
 # 
 ## content
+
 `;
-    const f = this.app.vault.create(note.path, note.data).then((f2) => {
-      return f2;
-    });
+    const file = await this.app.vault.create(note.path, note.data);
     const active = this.app.workspace.getLeaf();
     const root = active.parent;
     this.app.workspace.createLeafInParent(root, root.children.length + 1);
     const leaf = root.children[root.children.length - 1];
-    f.then((file) => {
-      leaf.openFile(file, { active: true });
-    });
+    await leaf.openFile(file, { active: true });
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
+    return file;
   }
   verbatim(name) {
     const dt = new Date();
