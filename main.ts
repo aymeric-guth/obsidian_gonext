@@ -2,6 +2,7 @@
 import {
   App,
   Editor,
+  FuzzyMatch,
   FuzzySuggestModal,
   Plugin,
   Workspace,
@@ -9,6 +10,7 @@ import {
   HTMLElement,
   addIcon,
   CachedMetadata,
+  MarkdownView,
   TFile,
   parseFrontMatterAliases,
   parseLinktext,
@@ -38,6 +40,84 @@ interface WikiLinkMatch {
   line: number;
   from: number;
   to: number;
+}
+
+interface MarkdownHeading {
+  level: number;
+  heading: string;
+  line: number;
+}
+
+function normalizeHeadingText(heading: string): string {
+  return heading
+    .trim()
+    .replace(/[ \t]+#+[ \t]*$/, "")
+    .trim();
+}
+
+function getMarkdownHeadings(markdown: string): MarkdownHeading[] {
+  const lines = markdown.split(/\r?\n/);
+  const headings: MarkdownHeading[] = [];
+  let frontmatter = lines[0]?.trim() === "---";
+  let fenceCharacter: "`" | "~" | undefined;
+  let fenceLength = 0;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+
+    if (frontmatter) {
+      if (index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line)) {
+        frontmatter = false;
+      }
+      continue;
+    }
+
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceCharacter !== undefined) {
+      if (
+        fence !== null &&
+        fence[1][0] === fenceCharacter &&
+        fence[1].length >= fenceLength &&
+        fence[2].trim() === ""
+      ) {
+        fenceCharacter = undefined;
+        fenceLength = 0;
+      }
+      continue;
+    }
+
+    if (fence !== null) {
+      fenceCharacter = fence[1][0] as "`" | "~";
+      fenceLength = fence[1].length;
+      continue;
+    }
+
+    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)[ \t]*|[ \t]*)$/.exec(
+      line,
+    );
+    if (match === null) {
+      continue;
+    }
+
+    headings.push({
+      level: match[1].length,
+      heading: normalizeHeadingText(match[2] ?? ""),
+      line: index,
+    });
+  }
+
+  return headings;
+}
+
+function appendTopicHeading(markdown: string, topic: string): string {
+  const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+  let separator = "";
+
+  if (markdown.length > 0 && !markdown.endsWith(newline + newline)) {
+    separator = markdown.endsWith(newline) ? newline : newline + newline;
+  }
+
+  return `${markdown}${separator}### ${topic}${newline}`;
 }
 
 function findFirstWikiLink(
@@ -199,10 +279,15 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
     app: App,
     private topics: string[],
     private onChooseTopic: (topic: string) => void,
+    private allowCreate = false,
   ) {
     super(app);
-    this.setPlaceholder("Select a topic...");
-    this.emptyStateText = "No matching topic";
+    this.setPlaceholder(
+      allowCreate ? "Find or create a topic..." : "Select a topic...",
+    );
+    this.emptyStateText = allowCreate
+      ? "Type a topic to create it"
+      : "No matching topic";
   }
 
   getItems(): string[] {
@@ -211,6 +296,26 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
 
   getItemText(topic: string): string {
     return topic;
+  }
+
+  getSuggestions(query: string): FuzzyMatch<string>[] {
+    const topic = normalizeHeadingText(query);
+    const suggestions = super.getSuggestions(topic);
+    if (
+      !this.allowCreate ||
+      topic.length === 0 ||
+      this.topics.includes(topic)
+    ) {
+      return suggestions;
+    }
+
+    return [
+      {
+        item: topic,
+        match: { score: 0, matches: [[0, topic.length]] },
+      },
+      ...suggestions,
+    ];
   }
 
   onChooseItem(topic: string): void {
@@ -469,6 +574,203 @@ export default class MyPlugin extends Plugin {
     return Array.from(topics).sort((left, right) =>
       left.localeCompare(right),
     );
+  }
+
+  getTodayDate(): string {
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, "0");
+    const day = String(today.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  getLogEntryDate(file: TFile, markdown: string): string | undefined {
+    if (
+      file.extension !== "md" ||
+      !file.path.startsWith(`${Paths.Notes}/`)
+    ) {
+      return undefined;
+    }
+
+    const title = getMarkdownHeadings(markdown).find(
+      (heading) => heading.level === 1,
+    )?.heading;
+    return title !== undefined && Helper.isDate(title)
+      ? title
+      : undefined;
+  }
+
+  isLogEntry(file: TFile, markdown: string): boolean {
+    return this.getLogEntryDate(file, markdown) !== undefined;
+  }
+
+  getTopicsFromMarkdown(markdown: string): string[] {
+    const topics = new Set<string>();
+    for (const heading of getMarkdownHeadings(markdown)) {
+      if (heading.level === 3 && heading.heading.length > 0) {
+        topics.add(heading.heading);
+      }
+    }
+    return Array.from(topics);
+  }
+
+  async createNoteFile(name?: string): Promise<TFile> {
+    const createdAt = new Date().toISOString();
+    const uuid = uuidv4();
+    const heading = name ?? "";
+    const path = `${Paths.Notes}/${uuid}.md`;
+    const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n`;
+    return this.app.vault.create(path, data);
+  }
+
+  async openFileInExistingOrNewLeaf(file: TFile): Promise<void> {
+    const existingLeaf = this.app.workspace
+      .getLeavesOfType("markdown")
+      .find((leaf) => {
+        const view = leaf.view as MarkdownView;
+        return view.file?.path === file.path;
+      });
+    const leaf = existingLeaf ?? this.app.workspace.getLeaf("tab");
+
+    await leaf.openFile(file, { active: true });
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
+  }
+
+  async openLogAtTopic(file: TFile, topic: string): Promise<void> {
+    await this.openFileInExistingOrNewLeaf(file);
+    const fileLink = this.app.metadataCache.fileToLinktext(
+      file,
+      file.path,
+      true,
+    );
+    await this.app.workspace.openLinkText(
+      `${fileLink}#${topic}`,
+      file.path,
+      false,
+    );
+  }
+
+  async placeCursorAtTopic(
+    file: TFile,
+    topic: string,
+    markdown: string,
+  ): Promise<void> {
+    const heading = getMarkdownHeadings(markdown)
+      .reverse()
+      .find(
+        (candidate) =>
+          candidate.level === 3 && candidate.heading === topic,
+      );
+    if (heading === undefined) {
+      return;
+    }
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (view?.file?.path === file.path) {
+        const position = {
+          line: heading.line,
+          ch: view.editor.getLine(heading.line).length,
+        };
+        view.editor.setCursor(position);
+        view.editor.scrollIntoView(
+          { from: position, to: position },
+          true,
+        );
+        view.editor.focus();
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 25);
+      });
+    }
+  }
+
+  async openOrCreateLogTopic(
+    file: TFile,
+    logDate: string,
+    topic: string,
+  ): Promise<void> {
+    const normalizedTopic = normalizeHeadingText(topic);
+    if (normalizedTopic.length === 0) {
+      new Notice("Topic cannot be empty");
+      return;
+    }
+
+    const markdown = await this.app.vault.read(file);
+    if (this.getLogEntryDate(file, markdown) !== logDate) {
+      new Notice("Today's log entry is no longer valid");
+      return;
+    }
+
+    let created = false;
+    let currentMarkdown = markdown;
+    if (!this.getTopicsFromMarkdown(markdown).includes(normalizedTopic)) {
+      currentMarkdown = await this.app.vault.process(file, (content) => {
+        if (this.getLogEntryDate(file, content) !== logDate) {
+          throw new ValidationError(
+            "Today's log entry is no longer valid",
+          );
+        }
+
+        if (
+          this.getTopicsFromMarkdown(content).includes(normalizedTopic)
+        ) {
+          return content;
+        }
+
+        created = true;
+        return appendTopicHeading(content, normalizedTopic);
+      });
+    }
+
+    await this.openLogAtTopic(file, normalizedTopic);
+    if (created) {
+      await this.placeCursorAtTopic(
+        file,
+        normalizedTopic,
+        currentMarkdown,
+      );
+    }
+  }
+
+  async showLogTopicPicker(): Promise<void> {
+    const today = this.getTodayDate();
+    const logEntries = this.getDatedNotes((date) => date === today);
+    if (logEntries.length > 1) {
+      new Notice(`Multiple log entries found for today: ${today}`);
+      return;
+    }
+
+    const file =
+      logEntries.length === 1
+        ? logEntries[0].file
+        : await this.createNoteFile(today);
+    await this.openFileInExistingOrNewLeaf(file);
+
+    const markdown = await this.app.vault.cachedRead(file);
+    if (this.getLogEntryDate(file, markdown) !== today) {
+      new Notice(`Today's log entry is not ready: ${today}`);
+      return;
+    }
+
+    const topics = this.getTopicsFromMarkdown(markdown);
+    new TopicSuggestModal(
+      this.app,
+      topics,
+      (topic) => {
+        this.openOrCreateLogTopic(file, today, topic).catch((error) => {
+          console.error("Unable to open or create log topic", error);
+          new Notice(
+            error instanceof Error
+              ? error.message
+              : "Unable to open or create log topic",
+          );
+        });
+      },
+      true,
+    ).open();
   }
 
   isHeadingAliasFile(file: TFile): boolean {
@@ -1431,12 +1733,26 @@ export default class MyPlugin extends Plugin {
       name: "Open Today's Logs",
       // @ts-ignore
       callback: () => {
-        const now = new Date();
-        const nowIso = now.toISOString().slice(0, 10);
+        const nowIso = this.getTodayDate();
         // @ts-ignore
         if (!this.loadNoteNamed(nowIso)) {
           this.note(nowIso);
         }
+      },
+    });
+
+    this.addCommand({
+      id: "add-topic-to-log",
+      name: "Add Topic to Log",
+      callback: () => {
+        this.showLogTopicPicker().catch((error) => {
+          console.error("Unable to show log topic picker", error);
+          new Notice(
+            error instanceof Error
+              ? error.message
+              : "Unable to show log topic picker",
+          );
+        });
       },
     });
 
@@ -2187,31 +2503,14 @@ export default class MyPlugin extends Plugin {
   }
 
   note(name?: string) {
-    const dt = new Date();
-    const note = {
-      uuid: uuidv4(),
-      created_at: dt.toISOString(),
-      path: "",
-      data: "",
-    };
-
-    note.path = `${Paths.Notes}/${note.uuid}.md`;
-    if (name === undefined) {
-      note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# \n## Content\n`;
-    } else {
-      note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# ${name}\n## Content\n`;
-    }
-
-    const f = this.app.vault.create(note.path, note.data).then((f) => {
-      return f;
-    });
+    const file = this.createNoteFile(name);
     const active = this.app.workspace.getLeaf();
     // @ts-ignore
     const root = active.parent;
     this.app.workspace.createLeafInParent(root, root.children.length + 1);
     const leaf = root.children[root.children.length - 1];
-    f.then((file) => {
-      leaf.openFile(file, { active: true });
+    file.then((createdFile) => {
+      leaf.openFile(createdFile, { active: true });
     });
   }
 }

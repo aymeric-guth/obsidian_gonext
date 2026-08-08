@@ -84,6 +84,59 @@ var v4_default = v4;
 // main.ts
 var INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
 var NAMED_LINK_TYPES = ["asset", "source", "push", "pull"];
+function normalizeHeadingText(heading) {
+  return heading.trim().replace(/[ \t]+#+[ \t]*$/, "").trim();
+}
+function getMarkdownHeadings(markdown) {
+  var _a, _b;
+  const lines = markdown.split(/\r?\n/);
+  const headings = [];
+  let frontmatter = ((_a = lines[0]) == null ? void 0 : _a.trim()) === "---";
+  let fenceCharacter;
+  let fenceLength = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (frontmatter) {
+      if (index > 0 && /^(?:---|\.\.\.)[ \t]*$/.test(line)) {
+        frontmatter = false;
+      }
+      continue;
+    }
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceCharacter !== void 0) {
+      if (fence !== null && fence[1][0] === fenceCharacter && fence[1].length >= fenceLength && fence[2].trim() === "") {
+        fenceCharacter = void 0;
+        fenceLength = 0;
+      }
+      continue;
+    }
+    if (fence !== null) {
+      fenceCharacter = fence[1][0];
+      fenceLength = fence[1].length;
+      continue;
+    }
+    const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)[ \t]*|[ \t]*)$/.exec(
+      line
+    );
+    if (match === null) {
+      continue;
+    }
+    headings.push({
+      level: match[1].length,
+      heading: normalizeHeadingText((_b = match[2]) != null ? _b : ""),
+      line: index
+    });
+  }
+  return headings;
+}
+function appendTopicHeading(markdown, topic) {
+  const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+  let separator = "";
+  if (markdown.length > 0 && !markdown.endsWith(newline + newline)) {
+    separator = markdown.endsWith(newline) ? newline : newline + newline;
+  }
+  return `${markdown}${separator}### ${topic}${newline}`;
+}
 function findFirstWikiLink(line, lineNumber) {
   const match = /!?\[\[[^\]\r\n]+\]\]/.exec(line);
   if (match === null) {
@@ -194,18 +247,35 @@ var IndexLinkSuggestModal = class extends import_obsidian.FuzzySuggestModal {
   }
 };
 var TopicSuggestModal = class extends import_obsidian.FuzzySuggestModal {
-  constructor(app, topics, onChooseTopic) {
+  constructor(app, topics, onChooseTopic, allowCreate = false) {
     super(app);
     this.topics = topics;
     this.onChooseTopic = onChooseTopic;
-    this.setPlaceholder("Select a topic...");
-    this.emptyStateText = "No matching topic";
+    this.allowCreate = allowCreate;
+    this.setPlaceholder(
+      allowCreate ? "Find or create a topic..." : "Select a topic..."
+    );
+    this.emptyStateText = allowCreate ? "Type a topic to create it" : "No matching topic";
   }
   getItems() {
     return this.topics;
   }
   getItemText(topic) {
     return topic;
+  }
+  getSuggestions(query) {
+    const topic = normalizeHeadingText(query);
+    const suggestions = super.getSuggestions(topic);
+    if (!this.allowCreate || topic.length === 0 || this.topics.includes(topic)) {
+      return suggestions;
+    }
+    return [
+      {
+        item: topic,
+        match: { score: 0, matches: [[0, topic.length]] }
+      },
+      ...suggestions
+    ];
   }
   onChooseItem(topic) {
     this.onChooseTopic(topic);
@@ -404,6 +474,165 @@ var MyPlugin = class extends import_obsidian.Plugin {
     return Array.from(topics).sort(
       (left, right) => left.localeCompare(right)
     );
+  }
+  getTodayDate() {
+    const today = new Date();
+    const year = today.getFullYear();
+    const month = String(today.getMonth() + 1).padStart(2, "0");
+    const day = String(today.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+  getLogEntryDate(file, markdown) {
+    var _a;
+    if (file.extension !== "md" || !file.path.startsWith(`${Paths.Notes}/`)) {
+      return void 0;
+    }
+    const title = (_a = getMarkdownHeadings(markdown).find(
+      (heading) => heading.level === 1
+    )) == null ? void 0 : _a.heading;
+    return title !== void 0 && Helper.isDate(title) ? title : void 0;
+  }
+  isLogEntry(file, markdown) {
+    return this.getLogEntryDate(file, markdown) !== void 0;
+  }
+  getTopicsFromMarkdown(markdown) {
+    const topics = /* @__PURE__ */ new Set();
+    for (const heading of getMarkdownHeadings(markdown)) {
+      if (heading.level === 3 && heading.heading.length > 0) {
+        topics.add(heading.heading);
+      }
+    }
+    return Array.from(topics);
+  }
+  async createNoteFile(name) {
+    const createdAt = new Date().toISOString();
+    const uuid = v4_default();
+    const heading = name != null ? name : "";
+    const path = `${Paths.Notes}/${uuid}.md`;
+    const data = `---
+uuid: "${uuid}"
+created_at: "${createdAt}"
+---
+# ${heading}
+## Content
+`;
+    return this.app.vault.create(path, data);
+  }
+  async openFileInExistingOrNewLeaf(file) {
+    const existingLeaf = this.app.workspace.getLeavesOfType("markdown").find((leaf2) => {
+      var _a;
+      const view = leaf2.view;
+      return ((_a = view.file) == null ? void 0 : _a.path) === file.path;
+    });
+    const leaf = existingLeaf != null ? existingLeaf : this.app.workspace.getLeaf("tab");
+    await leaf.openFile(file, { active: true });
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
+  }
+  async openLogAtTopic(file, topic) {
+    await this.openFileInExistingOrNewLeaf(file);
+    const fileLink = this.app.metadataCache.fileToLinktext(
+      file,
+      file.path,
+      true
+    );
+    await this.app.workspace.openLinkText(
+      `${fileLink}#${topic}`,
+      file.path,
+      false
+    );
+  }
+  async placeCursorAtTopic(file, topic, markdown) {
+    var _a;
+    const heading = getMarkdownHeadings(markdown).reverse().find(
+      (candidate) => candidate.level === 3 && candidate.heading === topic
+    );
+    if (heading === void 0) {
+      return;
+    }
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
+      if (((_a = view == null ? void 0 : view.file) == null ? void 0 : _a.path) === file.path) {
+        const position = {
+          line: heading.line,
+          ch: view.editor.getLine(heading.line).length
+        };
+        view.editor.setCursor(position);
+        view.editor.scrollIntoView(
+          { from: position, to: position },
+          true
+        );
+        view.editor.focus();
+        return;
+      }
+      await new Promise((resolve) => {
+        window.setTimeout(resolve, 25);
+      });
+    }
+  }
+  async openOrCreateLogTopic(file, logDate, topic) {
+    const normalizedTopic = normalizeHeadingText(topic);
+    if (normalizedTopic.length === 0) {
+      new import_obsidian.Notice("Topic cannot be empty");
+      return;
+    }
+    const markdown = await this.app.vault.read(file);
+    if (this.getLogEntryDate(file, markdown) !== logDate) {
+      new import_obsidian.Notice("Today's log entry is no longer valid");
+      return;
+    }
+    let created = false;
+    let currentMarkdown = markdown;
+    if (!this.getTopicsFromMarkdown(markdown).includes(normalizedTopic)) {
+      currentMarkdown = await this.app.vault.process(file, (content) => {
+        if (this.getLogEntryDate(file, content) !== logDate) {
+          throw new ValidationError(
+            "Today's log entry is no longer valid"
+          );
+        }
+        if (this.getTopicsFromMarkdown(content).includes(normalizedTopic)) {
+          return content;
+        }
+        created = true;
+        return appendTopicHeading(content, normalizedTopic);
+      });
+    }
+    await this.openLogAtTopic(file, normalizedTopic);
+    if (created) {
+      await this.placeCursorAtTopic(
+        file,
+        normalizedTopic,
+        currentMarkdown
+      );
+    }
+  }
+  async showLogTopicPicker() {
+    const today = this.getTodayDate();
+    const logEntries = this.getDatedNotes((date) => date === today);
+    if (logEntries.length > 1) {
+      new import_obsidian.Notice(`Multiple log entries found for today: ${today}`);
+      return;
+    }
+    const file = logEntries.length === 1 ? logEntries[0].file : await this.createNoteFile(today);
+    await this.openFileInExistingOrNewLeaf(file);
+    const markdown = await this.app.vault.cachedRead(file);
+    if (this.getLogEntryDate(file, markdown) !== today) {
+      new import_obsidian.Notice(`Today's log entry is not ready: ${today}`);
+      return;
+    }
+    const topics = this.getTopicsFromMarkdown(markdown);
+    new TopicSuggestModal(
+      this.app,
+      topics,
+      (topic) => {
+        this.openOrCreateLogTopic(file, today, topic).catch((error) => {
+          console.error("Unable to open or create log topic", error);
+          new import_obsidian.Notice(
+            error instanceof Error ? error.message : "Unable to open or create log topic"
+          );
+        });
+      },
+      true
+    ).open();
   }
   isHeadingAliasFile(file) {
     return file.extension === "md" && (file.path.startsWith("Notes/") || file.path.startsWith("Verbatim/"));
@@ -1155,11 +1384,22 @@ var MyPlugin = class extends import_obsidian.Plugin {
       name: "Open Today's Logs",
       // @ts-ignore
       callback: () => {
-        const now = new Date();
-        const nowIso = now.toISOString().slice(0, 10);
+        const nowIso = this.getTodayDate();
         if (!this.loadNoteNamed(nowIso)) {
           this.note(nowIso);
         }
+      }
+    });
+    this.addCommand({
+      id: "add-topic-to-log",
+      name: "Add Topic to Log",
+      callback: () => {
+        this.showLogTopicPicker().catch((error) => {
+          console.error("Unable to show log topic picker", error);
+          new import_obsidian.Notice(
+            error instanceof Error ? error.message : "Unable to show log topic picker"
+          );
+        });
       }
     });
     this.addCommand({
@@ -1808,40 +2048,13 @@ created_at: "${note.created_at}"
     });
   }
   note(name) {
-    const dt = new Date();
-    const note = {
-      uuid: v4_default(),
-      created_at: dt.toISOString(),
-      path: "",
-      data: ""
-    };
-    note.path = `${Paths.Notes}/${note.uuid}.md`;
-    if (name === void 0) {
-      note.data = `---
-uuid: "${note.uuid}"
-created_at: "${note.created_at}"
----
-# 
-## Content
-`;
-    } else {
-      note.data = `---
-uuid: "${note.uuid}"
-created_at: "${note.created_at}"
----
-# ${name}
-## Content
-`;
-    }
-    const f = this.app.vault.create(note.path, note.data).then((f2) => {
-      return f2;
-    });
+    const file = this.createNoteFile(name);
     const active = this.app.workspace.getLeaf();
     const root = active.parent;
     this.app.workspace.createLeafInParent(root, root.children.length + 1);
     const leaf = root.children[root.children.length - 1];
-    f.then((file) => {
-      leaf.openFile(file, { active: true });
+    file.then((createdFile) => {
+      leaf.openFile(createdFile, { active: true });
     });
   }
 };
