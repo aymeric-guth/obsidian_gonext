@@ -6,3 +6,122 @@ available in the app when your plugin is enabled.
 If your plugin does not need CSS, delete this file.
 
 */
+
+.gonext-gepeto-modal {
+	width: min(900px, calc(100vw - 32px));
+	height: min(780px, calc(100vh - 48px));
+}
+
+.gonext-gepeto-modal .modal-content {
+	display: flex;
+	min-height: 0;
+	padding: 0;
+	overflow: hidden;
+}
+
+.gonext-gepeto-screen {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.gonext-gepeto-toolbar {
+	display: flex;
+	align-items: center;
+	min-height: 44px;
+	padding: var(--size-4-2) var(--size-4-4);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.gonext-gepeto-back,
+.gonext-gepeto-edit {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	width: auto;
+	padding-inline: var(--size-4-2) var(--size-4-3);
+}
+
+.gonext-gepeto-edit {
+	margin-left: auto;
+}
+
+.gonext-gepeto-back svg,
+.gonext-gepeto-edit svg {
+	width: var(--icon-s);
+	height: var(--icon-s);
+}
+
+.gonext-gepeto-body {
+	flex: 1;
+	min-height: 0;
+	padding: var(--size-4-5) var(--size-4-6);
+	overflow: auto;
+}
+
+.gonext-gepeto-body > h2 {
+	margin-top: 0;
+}
+
+.gonext-gepeto-topic-list {
+	display: grid;
+	gap: var(--size-4-2);
+}
+
+.gonext-gepeto-topic {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-4);
+	width: 100%;
+	padding: var(--size-4-3) var(--size-4-4);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.gonext-gepeto-topic:hover,
+.gonext-gepeto-topic:focus-visible {
+	border-color: var(--background-modifier-border-hover);
+	background: var(--background-modifier-hover);
+}
+
+.gonext-gepeto-topic-name {
+	font-weight: var(--font-semibold);
+}
+
+.gonext-gepeto-topic-count {
+	flex: none;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.gonext-gepeto-markdown {
+	min-height: 100%;
+	padding: 0;
+}
+
+.gonext-gepeto-markdown > :first-child {
+	margin-top: 0;
+}
+
+.gonext-gepeto-empty,
+.gonext-gepeto-loading {
+	color: var(--text-muted);
+}
+
+@media (max-width: 600px) {
+	.gonext-gepeto-modal {
+		width: calc(100vw - 16px);
+		height: calc(100vh - 24px);
+	}
+
+	.gonext-gepeto-body {
+		padding: var(--size-4-4);
+	}
+}

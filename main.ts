@@ -1,6 +1,7 @@
 // @ts-ignore
 import {
 	App,
+	Component,
 	Editor,
 	FuzzyMatch,
 	FuzzySuggestModal,
@@ -10,11 +11,14 @@ import {
 	HTMLElement,
 	addIcon,
 	CachedMetadata,
+	MarkdownRenderer,
 	MarkdownView,
+	Modal,
 	TFile,
 	parseFrontMatterAliases,
 	parseLinktext,
 	Notice,
+	setIcon,
 } from "obsidian";
 import { v4 as uuidv4, v1 as uuidv1 } from "uuid";
 
@@ -33,6 +37,16 @@ interface DatedNote {
 	file: TFile;
 	date: string;
 	cache: CachedMetadata;
+}
+
+interface GepetoLogEntry {
+	headline: string;
+	file: TFile;
+}
+
+interface GepetoTopic {
+	topic: string;
+	logs: GepetoLogEntry[];
 }
 
 const NAMED_LINK_TYPES = ["asset", "source", "push", "pull"] as const;
@@ -466,6 +480,236 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
 	}
 }
 
+class GepetoTopicsModal extends Modal {
+	private markdownComponent: Component | undefined;
+	private renderGeneration = 0;
+
+	constructor(
+		app: App,
+		private topics: GepetoTopic[],
+		private openFileInEditor: (path: string) => void,
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.titleEl.setText("Fuck You Gepeto");
+		this.modalEl.addClass("gonext-gepeto-modal");
+		this.showTopics();
+	}
+
+	onClose(): void {
+		this.renderGeneration += 1;
+		this.unloadMarkdown();
+		this.contentEl.empty();
+	}
+
+	private unloadMarkdown(): void {
+		this.markdownComponent?.unload();
+		this.markdownComponent = undefined;
+	}
+
+	private scrollToTopic(markdownEl: HTMLElement, topic: string): void {
+		const headings = markdownEl.querySelectorAll<HTMLHeadingElement>("h3");
+		for (let index = 0; index < headings.length; index += 1) {
+			const heading = headings.item(index);
+			const renderedTopic = normalizeHeadingText(
+				heading.getAttribute("data-heading") ??
+					heading.textContent ??
+					"",
+			);
+			if (renderedTopic === topic) {
+				heading.scrollIntoView({ block: "start" });
+				return;
+			}
+		}
+	}
+
+	private startScreen(
+		back:
+			| {
+					label: string;
+					onClick: () => void;
+			  }
+			| undefined = undefined,
+	): {
+		body: HTMLElement;
+		generation: number;
+		toolbar: HTMLElement | undefined;
+	} {
+		this.renderGeneration += 1;
+		this.unloadMarkdown();
+		this.contentEl.empty();
+
+		const screen = this.contentEl.createDiv({
+			cls: "gonext-gepeto-screen",
+		});
+		let toolbar: HTMLElement | undefined;
+		if (back !== undefined) {
+			toolbar = screen.createDiv({
+				cls: "gonext-gepeto-toolbar",
+			});
+			const backButton = toolbar.createEl("button", {
+				cls: "gonext-gepeto-back clickable-icon",
+				attr: {
+					type: "button",
+					"aria-label": `Back to ${back.label}`,
+				},
+			});
+			setIcon(backButton, "arrow-left");
+			backButton.createSpan({ text: back.label });
+			backButton.addEventListener("click", back.onClick);
+		}
+
+		return {
+			body: screen.createDiv({ cls: "gonext-gepeto-body" }),
+			generation: this.renderGeneration,
+			toolbar,
+		};
+	}
+
+	private showTopics(): void {
+		const { body } = this.startScreen();
+		body.createEl("h2", { text: "Topics" });
+
+		if (this.topics.length === 0) {
+			body.createDiv({
+				cls: "gonext-gepeto-empty",
+				text: "No topics found.",
+			});
+			return;
+		}
+
+		const list = body.createDiv({ cls: "gonext-gepeto-topic-list" });
+		for (const topic of this.topics) {
+			const button = list.createEl("button", {
+				cls: "gonext-gepeto-topic",
+				attr: { type: "button" },
+			});
+			button.createSpan({
+				cls: "gonext-gepeto-topic-name",
+				text: topic.topic,
+			});
+			button.createSpan({
+				cls: "gonext-gepeto-topic-count",
+				text: `${topic.logs.length} ${
+					topic.logs.length === 1 ? "log" : "logs"
+				}`,
+			});
+			button.addEventListener("click", () => this.showTopic(topic));
+		}
+	}
+
+	private showTopic(topic: GepetoTopic): void {
+		const { body } = this.startScreen({
+			label: "Topics",
+			onClick: () => this.showTopics(),
+		});
+		body.createEl("h2", { text: topic.topic });
+
+		const list = body.createDiv({ cls: "gonext-gepeto-topic-list" });
+		for (const log of topic.logs) {
+			const button = list.createEl("button", {
+				cls: "gonext-gepeto-topic gonext-gepeto-log",
+				attr: { type: "button" },
+			});
+			button.createSpan({
+				cls: "gonext-gepeto-topic-name",
+				text: log.headline,
+			});
+			button.addEventListener("click", () => {
+				void this.showLog(topic, log);
+			});
+		}
+	}
+
+	private async showLog(
+		topic: GepetoTopic,
+		log: GepetoLogEntry,
+	): Promise<void> {
+		const { body, generation, toolbar } = this.startScreen({
+			label: topic.topic,
+			onClick: () => this.showTopic(topic),
+		});
+		if (toolbar !== undefined) {
+			const editButton = toolbar.createEl("button", {
+				cls: "gonext-gepeto-edit clickable-icon",
+				attr: {
+					type: "button",
+					"aria-label": "Edit note",
+				},
+			});
+			setIcon(editButton, "pencil");
+			editButton.createSpan({ text: "Edit" });
+			editButton.addEventListener("click", () => {
+				this.close();
+				this.openFileInEditor(log.file.path);
+			});
+		}
+		const markdownEl = body.createDiv({
+			cls: [
+				"gonext-gepeto-markdown",
+				"gonext-gepeto-preview",
+				"markdown-preview-view",
+				"markdown-rendered",
+			],
+		});
+		markdownEl.createDiv({
+			cls: "gonext-gepeto-loading",
+			text: "Loading note…",
+		});
+
+		let markdown: string;
+		try {
+			markdown = await this.app.vault.cachedRead(log.file);
+		} catch (error) {
+			if (generation !== this.renderGeneration) {
+				return;
+			}
+			console.error(`Unable to read note: ${log.file.path}`, error);
+			markdownEl.empty();
+			markdownEl.createDiv({
+				cls: "gonext-gepeto-empty",
+				text: `Unable to read note: ${log.file.path}`,
+			});
+			return;
+		}
+
+		if (generation !== this.renderGeneration) {
+			return;
+		}
+
+		markdownEl.empty();
+		const component = new Component();
+		component.load();
+		this.markdownComponent = component;
+		try {
+			await MarkdownRenderer.render(
+				this.app,
+				markdown,
+				markdownEl,
+				log.file.path,
+				component,
+			);
+		} catch (error) {
+			if (generation !== this.renderGeneration) {
+				return;
+			}
+			console.error(`Unable to render note: ${log.file.path}`, error);
+			markdownEl.empty();
+			markdownEl.createDiv({
+				cls: "gonext-gepeto-empty",
+				text: `Unable to render note: ${log.file.path}`,
+			});
+			return;
+		}
+
+		if (generation === this.renderGeneration) {
+			this.scrollToTopic(markdownEl, topic.topic);
+		}
+	}
+}
+
 const dayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const monthShort = [
 	"Jan",
@@ -510,7 +754,10 @@ export default class MyPlugin extends Plugin {
 	aliasSettingsSaveTimer: number = undefined;
 	restoreNativeLinkSuggestionSort: (() => void) | undefined;
 
-	openViewInNewTabIfNotOpened(name: string) {
+	openViewInNewTabIfNotOpened(
+		name: string,
+		mode?: "source" | "preview",
+	) {
 		const f = this.app.vault.getAbstractFileByPath(name);
 		if (f === undefined || f === null) {
 			console.warn(`file not found ${name}`);
@@ -550,7 +797,10 @@ export default class MyPlugin extends Plugin {
 			}
 		}
 
-		node.openFile(f, { active: true });
+		node.openFile(f, {
+			active: true,
+			state: mode === undefined ? undefined : { mode },
+		});
 	}
 
 	getFileFromLeaf(leaf): TFile {
@@ -1014,6 +1264,56 @@ export default class MyPlugin extends Plugin {
 			datedNotes.push({ file, date, cache });
 		}
 		return datedNotes;
+	}
+
+	getGepetoTopics(): GepetoTopic[] {
+		const topics = new Map<string, GepetoLogEntry[]>();
+
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (!file.path.startsWith(`${Paths.Notes}/`)) {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(file);
+			if (cache === null || cache === undefined) {
+				console.warn(`Metadata is not ready for: ${file.path}`);
+				continue;
+			}
+
+			const headings = cache.headings ?? [];
+			if (
+				headings.length === 0 ||
+				headings[0].level !== 1 ||
+				!Helper.isDate(headings[0].heading)
+			) {
+				continue;
+			}
+
+			const headline = headings[0].heading;
+			for (const heading of headings) {
+				if (heading.level !== 3) {
+					continue;
+				}
+
+				const logs = topics.get(heading.heading) ?? [];
+				logs.push({ headline, file });
+				topics.set(heading.heading, logs);
+			}
+		}
+
+		return Array.from(topics, ([topic, logs]) => ({
+			topic,
+			logs: logs.sort((left, right) => {
+				const leftDate = new Date(left.headline);
+				const rightDate = new Date(right.headline);
+				return rightDate.getTime() - leftDate.getTime();
+			}),
+		})).sort((left, right) => {
+			if (left.topic < right.topic) {
+				return -1;
+			}
+			return left.topic > right.topic ? 1 : 0;
+		});
 	}
 
 	async generateTopicListing(startDate: string): Promise<TFile> {
@@ -1687,66 +1987,12 @@ export default class MyPlugin extends Plugin {
 			id: "fuck-you-gepeto",
 			name: "Fuck You Gepeto",
 			callback: () => {
-				const notes = [];
-				const topics = {};
-				for (const file of this.app.vault.getMarkdownFiles()) {
-					if (!file.path.startsWith(`${Paths.Notes}/`)) {
-						continue;
-					}
-
-					const cache = this.app.metadataCache.getFileCache(file);
-					if (cache === null || cache === undefined) {
-						console.warn(`Metadata is not ready for: ${file.path}`);
-						continue;
-					}
-
-					const headings = cache.headings;
-					if (
-						headings.length === 0 ||
-						headings[0].level != 1 ||
-						!Helper.isDate(headings[0].heading)
-					) {
-						continue;
-					}
-					// filter by date?
-
-					const headline = headings[0].heading;
-					for (const heading of headings) {
-						if (heading.level === 3) {
-							const topic = heading.heading;
-							if (topics[topic] === undefined) {
-								topics[topic] = [{ headline, file, cache }];
-							} else {
-								topics[topic].push({ headline, file, cache });
-							}
-						}
-					}
-				}
-
-				const content = [];
-				for (const topic of Object.keys(topics).sort()) {
-					content.push(`### ${topic}`);
-					const notes = topics[topic];
-					if (notes === undefined) {
-						continue;
-					}
-					notes.sort((a, b) => {
-						const dta = new Date(a.headline);
-						const dtb = new Date(b.headline);
-						return dtb.getTime() - dta.getTime();
-					});
-
-					for (const note of topics[topic]) {
-						const { headline, file, cache } = note;
-						const link = `[[${file.basename}#${topic}|${headline}]]`;
-						content.push(link);
-					}
-				}
-
-				const output =
-					content.length === 0 ? "" : `${content.join("\n")}`;
-				const outputPath = `${uuidv4()}.md`;
-				this.app.vault.create(outputPath, output);
+				new GepetoTopicsModal(
+					this.app,
+					this.getGepetoTopics(),
+					(path) =>
+						this.openViewInNewTabIfNotOpened(path, "source"),
+				).open();
 			},
 		});
 
