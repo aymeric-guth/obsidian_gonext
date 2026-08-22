@@ -25,6 +25,7 @@
 		"@codemirror/language": "https://github.com/lishid/cm-language",
 		"@codemirror/state": "^6.0.1",
 		"@codemirror/view": "^6.0.1",
+		"astronomy-engine": "^2.1.19",
 		"uuid": "^10.0.0"
 	}
 }

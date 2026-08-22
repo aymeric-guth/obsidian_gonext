@@ -21,6 +21,16 @@ import {
 	setIcon,
 } from "obsidian";
 import { v4 as uuidv4, v1 as uuidv1 } from "uuid";
+const Astronomy = require("astronomy-engine");
+
+const {
+	Body,
+	Observer,
+	SearchRiseSet,
+	SearchAltitude,
+	SearchHourAngle,
+	Illumination,
+} = Astronomy;
 
 const INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
 const PLANNING_DOSHA_TEMPLATE_ALIAS = "template planning dosha";
@@ -86,6 +96,211 @@ interface TaskWikiLink {
 interface ParsedWikiLink {
 	target: string;
 	alias: string | undefined;
+}
+
+/**
+ * Calcule les principaux événements solaires et lunaires.
+ *
+ * @param {number} latitude         Latitude en degrés, nord positif.
+ * @param {number} longitude        Longitude en degrés, est positif.
+ * @param {Date} date              Date/instant appartenant au jour à calculer.
+ * @param {number} utcOffsetHours  Offset UTC total, ex. +2 pour UTC+2.
+ *
+ * @returns {{
+ *   sun: {
+ *     firstLight: Date|null,
+ *     rise: Date|null,
+ *     zenith: Date|null,
+ *     set: Date|null,
+ *     lastLight: Date|null
+ *   },
+ *   moon: {
+ *     rise: Date|null,
+ *     zenith: Date|null,
+ *     set: Date|null,
+ *     phase: number
+ *   }
+ * }}
+ */
+function astronomyDay(latitude, longitude, date, utcOffsetHours) {
+	const HOUR = 3600_000;
+	const DAY = 24 * HOUR;
+	const offset = utcOffsetHours * HOUR;
+
+	/*
+	 * Détermine la date civile locale à partir de `date`
+	 * et de l'offset fourni.
+	 */
+	const localDate = new Date(date.getTime() + offset);
+
+	const year = localDate.getUTCFullYear();
+	const month = localDate.getUTCMonth();
+	const day = localDate.getUTCDate();
+
+	/*
+	 * Minuit local converti en instant UTC.
+	 *
+	 * Exemple:
+	 *   2026-08-22 00:00 UTC+2
+	 *   -> 2026-08-21 22:00 UTC
+	 */
+	const start = new Date(Date.UTC(year, month, day) - offset);
+
+	const end = new Date(start.getTime() + DAY);
+
+	const observer = new Observer(
+		latitude,
+		longitude,
+		0, // altitude en mètres
+	);
+
+	function astroTimeToDate(value) {
+		return value ? new Date(value.date.getTime()) : null;
+	}
+
+	function hourAngleToDate(value) {
+		return value ? new Date(value.time.date.getTime()) : null;
+	}
+
+	function insideDay(value) {
+		if (!value) {
+			return null;
+		}
+
+		const d = value.date;
+
+		if (d >= start && d < end) {
+			return new Date(d.getTime());
+		}
+
+		return null;
+	}
+
+	function hourAngleInsideDay(value) {
+		if (!value) {
+			return null;
+		}
+
+		const d = value.time.date;
+
+		if (d >= start && d < end) {
+			return new Date(d.getTime());
+		}
+
+		return null;
+	}
+
+	/*
+	 * Soleil
+	 *
+	 * -6° = crépuscule civil :
+	 *   firstLight = début de l'aube civile
+	 *   lastLight  = fin du crépuscule civil
+	 */
+
+	const firstLight = insideDay(
+		SearchAltitude(Body.Sun, observer, +1, start, 1, -6),
+	);
+
+	const sunRise = insideDay(SearchRiseSet(Body.Sun, observer, +1, start, 1));
+
+	const sunZenith = hourAngleInsideDay(
+		SearchHourAngle(Body.Sun, observer, 0, start, +1),
+	);
+
+	const sunSet = insideDay(SearchRiseSet(Body.Sun, observer, -1, start, 1));
+
+	const lastLight = insideDay(
+		SearchAltitude(Body.Sun, observer, -1, start, 1, -6),
+	);
+
+	/*
+	 * Lune
+	 *
+	 * Convention importante :
+	 *
+	 * on recherche d'abord le lever ayant lieu pendant
+	 * la date locale demandée.
+	 *
+	 * Puis :
+	 *
+	 *     rise -> zenith -> set
+	 *
+	 * Le coucher peut donc légitimement avoir lieu
+	 * le lendemain civil.
+	 */
+
+	const moonRiseAstro = SearchRiseSet(Body.Moon, observer, +1, start, 1);
+
+	let moonRise = null;
+	let moonZenith = null;
+	let moonSet = null;
+
+	if (
+		moonRiseAstro &&
+		moonRiseAstro.date >= start &&
+		moonRiseAstro.date < end
+	) {
+		moonRise = astroTimeToDate(moonRiseAstro);
+
+		/*
+		 * Cherche la culmination qui suit ce lever.
+		 */
+		const zenithEvent = SearchHourAngle(
+			Body.Moon,
+			observer,
+			0,
+			moonRise,
+			+1,
+		);
+
+		moonZenith = hourAngleToDate(zenithEvent);
+
+		/*
+		 * Cherche ensuite le coucher qui suit
+		 * cette culmination.
+		 *
+		 * Il peut être situé le lendemain.
+		 */
+		const moonSetAstro = SearchRiseSet(
+			Body.Moon,
+			observer,
+			-1,
+			moonZenith,
+			2,
+		);
+
+		moonSet = astroTimeToDate(moonSetAstro);
+	}
+
+	/*
+	 * Phase lunaire à midi local.
+	 *
+	 * phase_fraction :
+	 *     0.0 = nouvelle lune
+	 *     0.5 = demi-disque éclairé
+	 *     1.0 = pleine lune
+	 */
+	const localNoon = new Date(start.getTime() + 12 * HOUR);
+
+	const phase = Illumination(Body.Moon, localNoon).phase_fraction * 100;
+
+	return {
+		sun: {
+			firstLight,
+			rise: sunRise,
+			zenith: sunZenith,
+			set: sunSet,
+			lastLight,
+		},
+
+		moon: {
+			rise: moonRise,
+			zenith: moonZenith,
+			set: moonSet,
+			phase,
+		},
+	};
 }
 
 function normalizeHeadingText(heading: string): string {
@@ -1953,6 +2168,21 @@ export default class MyPlugin extends Plugin {
 					entries,
 					INDEX_NOTE_PATH,
 				).open();
+			},
+		});
+
+		this.addCommand({
+			id: "sol-lun-cal",
+			name: "Solar Lunar Calendar",
+			callback: () => {
+				const result = astronomyDay(
+					49.17, // latitude
+					6.72, // longitude
+					new Date("2026-08-22T12:00:00Z"),
+					2, // UTC+2
+				);
+
+				console.dir(result, { depth: null });
 			},
 		});
 
