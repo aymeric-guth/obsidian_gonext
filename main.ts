@@ -2308,8 +2308,9 @@ export default class MyPlugin extends Plugin {
 								link.position.start.offset > inPos.start &&
 								link.position.end.offset < inPos.end
 							) {
-								// needs resolution
-								graph[uuid]["in"].push(link.link);
+								graph[uuid]["in"].push(
+									this.extractUUIDFromLink(link.link),
+								);
 							}
 						}
 					}
@@ -2319,18 +2320,40 @@ export default class MyPlugin extends Plugin {
 								link.position.start.offset > outPos.start &&
 								link.position.end.offset < outPos.end
 							) {
-								// needs resolution
-								graph[uuid]["out"].push(link.link);
+								// const linktext = parseLinktext(entry.target);
+								// const file = this.app.metadataCache.getFirstLinkpathDest(
+								// 	linktext.path,
+								// 	INDEX_NOTE_PATH,
+								// );
+								// if (!(file instanceof TFile) || file.extension !== "md") {
+								// 	new Notice(`Index node not found: ${entry.alias}`);
+								// 	return null;
+								// }
+
+								graph[uuid]["out"].push(
+									this.extractUUIDFromLink(link.link),
+								);
 							}
 						}
 					}
 				}
+
+				// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
+				for (const id of Object.keys(graph)) {
+					for (const node of graph[id]["in"]) {
+						console.log(node);
+						graph[node]["out"].push(id);
+					}
+
+					for (const node of graph[id]["out"]) {
+						graph[node]["in"].push(id);
+					}
+				}
+
 				for (const id of Object.keys(graph)) {
 					console.log(id);
 					console.log(graph[id]);
 				}
-
-				// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
 			},
 		});
 
