@@ -33,7 +33,6 @@ const {
 } = Astronomy;
 
 const INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
-const PLANNING_DOSHA_TEMPLATE_ALIAS = "template planning dosha";
 const LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS = new Set<string>([
 	// Add node UUIDs here.
 ]);
@@ -46,6 +45,11 @@ interface IndexLinkEntry {
 interface DatedNote {
 	file: TFile;
 	date: string;
+	cache: CachedMetadata;
+}
+
+interface Note {
+	file: TFile;
 	cache: CachedMetadata;
 }
 
@@ -1091,6 +1095,348 @@ export default class MyPlugin extends Plugin {
 		return Array.from(entries.values());
 	}
 
+	buildNotesGraph() {
+		const graph = {};
+		const candidates = [];
+
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != "Notes") {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (Helper.isDate(headline)) {
+				continue;
+			}
+
+			for (const heading of cache.headings) {
+				if (heading.level != 2) {
+					continue;
+				}
+
+				if (
+					["refs", "Refs", "index", "Index"].contains(heading.heading)
+				) {
+					candidates.push([f, cache]);
+					break;
+				}
+			}
+		}
+
+		for (const [f, cache] of candidates) {
+			const uuid = cache.frontmatter.uuid;
+			if (uuid === undefined || uuid === null) {
+				console.warn(`uuid undefined for: ${f.path} `);
+				continue;
+			}
+
+			let inPos = undefined;
+			let outPos = undefined;
+			let i = 0;
+			for (const heading of cache.headings) {
+				if (cache.links === undefined || cache.links.length === 0) {
+					continue;
+				}
+
+				if (heading.heading === "refs" || heading.heading === "Refs") {
+					if (cache.headings.length === i + 1) {
+						// dernier heading du document, donc fin du doc = fin du scope
+						inPos = {
+							start:
+								heading.position.start.offset +
+								heading.heading.length,
+							end: f.stat.size,
+						};
+					} else if (cache.headings[i + 1].level === 2) {
+						// heading suivant = zone, donc fin du scope
+						inPos = {
+							start:
+								heading.position.start.offset +
+								heading.heading.length,
+							end:
+								cache.headings[i + 1].position.start.offset - 1,
+						};
+					} else {
+						// on assume fin du scope au heading suivant, car pas de support pour topic dans zone refs, index
+						inPos = {
+							start:
+								heading.position.start.offset +
+								heading.heading.length,
+							end:
+								cache.headings[i + 1].position.start.offset - 1,
+						};
+					}
+				} else if (
+					heading.heading === "index" ||
+					heading.heading === "Index"
+				) {
+					// vilain copié collé
+					if (cache.headings.length === i + 1) {
+						// dernier heading du document, donc fin du doc = fin du scope
+						outPos = {
+							start:
+								heading.position.start.offset +
+								heading.heading.length,
+							end: f.stat.size,
+						};
+					} else if (cache.headings[i + 1].level === 2) {
+						// heading suivant = zone, donc fin du scope
+						outPos = {
+							start:
+								heading.position.start.offset +
+								heading.heading.length,
+							end:
+								cache.headings[i + 1].position.start.offset - 1,
+						};
+					} else {
+						// on assume fin du scope au heading suivant, car pas de support pour topic dans zone refs, index
+						outPos = {
+							start:
+								heading.position.start.offset +
+								heading.heading.length,
+							end:
+								cache.headings[i + 1].position.start.offset - 1,
+						};
+					}
+				}
+
+				i++;
+			}
+
+			if (inPos === undefined && outPos === undefined) {
+				continue;
+			}
+
+			if (graph[uuid] === undefined) {
+				graph[uuid] = {
+					in: [],
+					out: [],
+				};
+			}
+
+			if (inPos !== undefined) {
+				for (const link of cache.links) {
+					if (
+						link.position.start.offset > inPos.start &&
+						link.position.end.offset < inPos.end
+					) {
+						const linktext = parseLinktext(link.link);
+						const file =
+							this.app.metadataCache.getFirstLinkpathDest(
+								linktext.path,
+								f.path,
+							);
+						// les fichiers non markdown sont ignorés
+						if (
+							!(file instanceof TFile) ||
+							file.extension !== "md"
+						) {
+							continue;
+						}
+						// Verbatims/ et Actions/ sont ignorés
+						if (file.path.split("/")[0] != "Notes") {
+							continue;
+						}
+
+						if (!graph[uuid]["in"].contains(file.basename)) {
+							graph[uuid]["in"].push(file.basename);
+						}
+					}
+				}
+			}
+
+			if (outPos !== undefined) {
+				for (const link of cache.links) {
+					if (
+						link.position.start.offset > outPos.start &&
+						link.position.end.offset < outPos.end
+					) {
+						const linktext = parseLinktext(link.link);
+						const file =
+							this.app.metadataCache.getFirstLinkpathDest(
+								linktext.path,
+								f.path,
+							);
+						// les fichiers non markdown sont ignorés
+						if (
+							!(file instanceof TFile) ||
+							file.extension !== "md"
+						) {
+							continue;
+						}
+						// Verbatims/ et Actions/ sont ignorés
+						if (file.path.split("/")[0] != "Notes") {
+							continue;
+						}
+
+						if (!graph[uuid]["out"].contains(file.basename)) {
+							graph[uuid]["out"].push(file.basename);
+						}
+					}
+				}
+			}
+		}
+
+		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
+		for (const id of Object.keys(graph)) {
+			for (const node of graph[id]["in"]) {
+				if (graph[node] === undefined) {
+					graph[node] = {
+						in: [],
+						out: [id],
+					};
+				} else if (!graph[node]["out"].contains(id)) {
+					graph[node]["out"].push(id);
+				}
+			}
+
+			for (const node of graph[id]["out"]) {
+				if (graph[node] === undefined) {
+					graph[node] = {
+						in: [id],
+						out: [],
+					};
+				} else if (!graph[node]["in"].contains(id)) {
+					graph[node]["in"].push(id);
+				}
+			}
+		}
+
+		return graph;
+	}
+
+	findClosestResource(file: TFile, next: boolean = false) {
+		// @ts-ignore
+		const uuid = file.basename;
+		const parent = file.parent.name;
+		const cache = this.getFileCacheFromUUID(uuid);
+		if (cache === undefined) {
+			console.warn(`Possible invalid frontmatter for: ${uuid}`);
+			return;
+		}
+
+		if (parent !== Paths.Actions && parent !== Paths.Notes) {
+			new Notice(`Unsuported type: ${parent}`);
+			return;
+		}
+
+		let name = this.getResourceName(cache);
+		if (name === undefined) {
+			new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
+			return;
+		}
+
+		let _closestUuid = undefined;
+
+		if (Helper.isDate(name)) {
+			const dtIn = new Date(name);
+			let dtOut = undefined;
+
+			if (next) {
+				dtOut = new Date(dtIn.getTime() + 24 * 60 * 60 * 1000);
+			} else {
+				dtOut = new Date(dtIn.getTime() - 24 * 60 * 60 * 1000);
+			}
+
+			let fLog = undefined;
+			let cacheLog = undefined;
+			if (parent === Paths.Actions) {
+				[fLog, cacheLog] = this.findPlanningEntryByDate(
+					dtOut.toISOString().substring(0, 10),
+				);
+			} else {
+				[fLog, cacheLog] = this.findLogEntryByDate(
+					dtOut.toISOString().substring(0, 10),
+				);
+			}
+
+			if (fLog === undefined || cacheLog === undefined) {
+				console.warn(
+					`There was a problem with date: ${name}, next day: ${dtOut.toISOString().substring(0, 10)}`,
+				);
+				return;
+			}
+			_closestUuid = fLog.basename;
+		} else {
+			if (parent === Paths.Actions) {
+				new Notice(
+					`Revision is not supported for missions and operations`,
+				);
+				return;
+			}
+
+			let revisions = undefined;
+			if (next) {
+				revisions = this.findRevisions(name, false);
+			} else {
+				revisions = this.findRevisions(name, true);
+			}
+			Assert.True(
+				revisions !== undefined,
+				`Unexpected error, no revision found for ${name}, this should not have happened`,
+			);
+
+			if (revisions.length === 1) {
+				new Notice(`No previous revision found for: ${name}`);
+				return;
+			}
+
+			let currentPos = 0;
+			// locate current position
+			for (const [fRev, cacheRev] of revisions) {
+				if (uuid === fRev.basename) {
+					break;
+				}
+				currentPos++;
+			}
+
+			if (currentPos === revisions.length - 1) {
+				new Notice(`Already at last Revision`);
+				return;
+			}
+
+			Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
+
+			const [fTarget, cacheTarget] = revisions[currentPos + 1];
+			_closestUuid = fTarget.basename;
+		}
+
+		return _closestUuid;
+	}
+
+	findByName(name: string, path: string) {
+		if (path !== undefined) {
+			console.log("findByName is not implemented for Actions");
+			return;
+		}
+
+		const revisions = this.findRevisions(name, true);
+		if (revisions === undefined) {
+			return;
+		}
+
+		Assert.True(
+			revisions.length > 0,
+			"revisions should contain at least 1 element at this point",
+		);
+
+		return revisions[0];
+	}
+
 	resolveIndexNode(entry: IndexLinkEntry): TFile | null {
 		const linktext = parseLinktext(entry.target);
 		const file = this.app.metadataCache.getFirstLinkpathDest(
@@ -1168,6 +1514,128 @@ export default class MyPlugin extends Plugin {
 		});
 
 		return candidates;
+	}
+
+	findAllLogs(
+		year: string = undefined,
+		month: string = undefined,
+		reverse: boolean = false,
+	): Any {
+		const candidates = [];
+
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != "Notes") {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (!Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (year !== undefined && headline.substring(0, 4) !== year) {
+				continue;
+			}
+
+			if (month !== undefined && headline.substring(5, 7) !== month) {
+				continue;
+			}
+
+			candidates.push([f.basename, headline, f, cache]);
+		}
+
+		if (candidates.length === 0) {
+			return;
+		}
+
+		candidates.sort((a, b) => {
+			const [uuidA, headlineA, fA, cacheA] = a;
+			const [uuidB, headlineB, fB, cacheB] = b;
+
+			let dtA = undefined;
+			let dtB = undefined;
+
+			try {
+				dtA = new Date(headlineA);
+			} catch {
+				console.warn(`Invalid date ${fA.basename}`);
+				return -1;
+			}
+
+			try {
+				dtB = new Date(headlineB);
+			} catch {
+				console.warn(`Invalid date ${fB.basename}`);
+				return -1;
+			}
+
+			if (reverse) {
+				return dtB.getTime() - dtA.getTime();
+			} else {
+				return dtA.getTime() - dtB.getTime();
+			}
+		});
+
+		return candidates;
+	}
+
+	findLastRevisionOf(name: string) {
+		return this.findRevisions(name, true);
+	}
+
+	findResourceByDate(date: string, path: string) {
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != path) {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (!Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (headline === date) {
+				return [f, cache];
+			}
+		}
+
+		return [undefined, undefined];
+	}
+
+	findLogEntryByDate(date: string) {
+		return this.findResourceByDate(date, "Notes");
+	}
+
+	findPlanningEntryByDate(date: string) {
+		return this.findResourceByDate(date, "Actions");
 	}
 
 	isExcludedIndexNode(entry: IndexLinkEntry): boolean {
@@ -2237,241 +2705,36 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "traverse-graph",
-			name: "Traverse Graph",
+			id: "find-omega",
+			name: "Find Omega",
 			callback: () => {
-				const graph = {};
-				const candidates = [];
+				const index = this.findByName("index");
+				if (index === undefined) {
+					new Notice(`Index was not found`);
+				}
+				const [fIndex, cacheIndex] = index;
+				const uuidIndex = fIndex.basename;
 
-				for (const f of this.app.vault.getFiles()) {
-					if (f.extension != "md") {
-						continue;
-					}
+				const graph = this.buildNotesGraph();
 
-					if (f.path.split("/")[0] != "Notes") {
-						continue;
-					}
+				const entryPoint = graph[uuidIndex];
 
-					const cache = this.app.metadataCache.getFileCache(f);
-					if (cache === null || cache === undefined) {
-						console.warn(`Note metadata is not ready: ${f} `);
-						continue;
-					}
+				Assert.True(
+					entryPoint !== undefined,
+					"EntryPoint should be in graph at this point",
+				);
 
-					if (cache.headings.length < 1) {
-						continue;
-					}
-
-					const headline = this.getResourceName(cache);
-					if (Helper.isDate(headline)) {
-						continue;
-					}
-
-					for (const heading of cache.headings) {
-						if (heading.level != 2) {
-							continue;
-						}
-
-						if (
-							["refs", "Refs", "index", "Index"].contains(
-								heading.heading,
-							)
-						) {
-							candidates.push([f, cache]);
-							break;
-						}
-					}
+				const result = [];
+				for (const uuid of entryPoint.out) {
+					result.push(`[[${uuid}]]`);
 				}
 
-				for (const [f, cache] of candidates) {
-					const uuid = cache.frontmatter.uuid;
-					if (uuid === undefined || uuid === null) {
-						console.warn(`uuid undefined for: ${f.path} `);
-						continue;
-					}
+				return this.app.vault.create(
+					`${uuidv4()}.md`,
+					result.join("\n"),
+				);
 
-					let inPos = undefined;
-					let outPos = undefined;
-					let i = 0;
-					for (const heading of cache.headings) {
-						if (
-							cache.links === undefined ||
-							cache.links.length === 0
-						) {
-							continue;
-						}
-
-						if (
-							heading.heading === "refs" ||
-							heading.heading === "Refs"
-						) {
-							if (cache.headings.length === i + 1) {
-								// dernier heading du document, donc fin du doc = fin du scope
-								inPos = {
-									start:
-										heading.position.start.offset +
-										heading.heading.length,
-									end: f.stat.size,
-								};
-							} else if (cache.headings[i + 1].level === 2) {
-								// heading suivant = zone, donc fin du scope
-								inPos = {
-									start:
-										heading.position.start.offset +
-										heading.heading.length,
-									end:
-										cache.headings[i + 1].position.start
-											.offset - 1,
-								};
-							} else {
-								// on assume fin du scope au heading suivant, car pas de support pour topic dans zone refs, index
-								inPos = {
-									start:
-										heading.position.start.offset +
-										heading.heading.length,
-									end:
-										cache.headings[i + 1].position.start
-											.offset - 1,
-								};
-							}
-						} else if (
-							heading.heading === "index" ||
-							heading.heading === "Index"
-						) {
-							// vilain copié collé
-							if (cache.headings.length === i + 1) {
-								// dernier heading du document, donc fin du doc = fin du scope
-								outPos = {
-									start:
-										heading.position.start.offset +
-										heading.heading.length,
-									end: f.stat.size,
-								};
-							} else if (cache.headings[i + 1].level === 2) {
-								// heading suivant = zone, donc fin du scope
-								outPos = {
-									start:
-										heading.position.start.offset +
-										heading.heading.length,
-									end:
-										cache.headings[i + 1].position.start
-											.offset - 1,
-								};
-							} else {
-								// on assume fin du scope au heading suivant, car pas de support pour topic dans zone refs, index
-								outPos = {
-									start:
-										heading.position.start.offset +
-										heading.heading.length,
-									end:
-										cache.headings[i + 1].position.start
-											.offset - 1,
-								};
-							}
-						}
-
-						i++;
-					}
-
-					if (inPos === undefined && outPos === undefined) {
-						continue;
-					}
-
-					if (graph[uuid] === undefined) {
-						graph[uuid] = {
-							in: [],
-							out: [],
-						};
-					}
-
-					if (inPos !== undefined) {
-						for (const link of cache.links) {
-							if (
-								link.position.start.offset > inPos.start &&
-								link.position.end.offset < inPos.end
-							) {
-								const linktext = parseLinktext(link.link);
-								const file =
-									this.app.metadataCache.getFirstLinkpathDest(
-										linktext.path,
-										f.path,
-									);
-								// les fichiers non markdown sont ignorés
-								if (
-									!(file instanceof TFile) ||
-									file.extension !== "md"
-								) {
-									continue;
-								}
-								// Verbatims/ et Actions/ sont ignorés
-								if (file.path.split("/")[0] != "Notes") {
-									continue;
-								}
-
-								graph[uuid]["out"].push(file.basename);
-							}
-						}
-					}
-
-					if (outPos !== undefined) {
-						for (const link of cache.links) {
-							if (
-								link.position.start.offset > outPos.start &&
-								link.position.end.offset < outPos.end
-							) {
-								const linktext = parseLinktext(link.link);
-								const file =
-									this.app.metadataCache.getFirstLinkpathDest(
-										linktext.path,
-										f.path,
-									);
-								// les fichiers non markdown sont ignorés
-								if (
-									!(file instanceof TFile) ||
-									file.extension !== "md"
-								) {
-									continue;
-								}
-								// Verbatims/ et Actions/ sont ignorés
-								if (file.path.split("/")[0] != "Notes") {
-									continue;
-								}
-
-								graph[uuid]["out"].push(file.basename);
-							}
-						}
-					}
-				}
-
-				// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
-				for (const id of Object.keys(graph)) {
-					for (const node of graph[id]["in"]) {
-						if (graph[node] === undefined) {
-							graph[node] = {
-								in: [],
-								out: [id],
-							};
-						} else {
-							graph[node]["out"].push(id);
-						}
-					}
-
-					for (const node of graph[id]["out"]) {
-						if (graph[node] === undefined) {
-							graph[node] = {
-								in: [id],
-								out: [],
-							};
-						} else {
-							graph[node]["in"].push(id);
-						}
-					}
-				}
-
-				for (const id of Object.keys(graph)) {
-					console.log(id);
-					console.log(graph[id]);
-				}
+				// console.log(Object.keys(graph).length);
 			},
 		});
 
@@ -2515,6 +2778,7 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
+				const view = leaf.view;
 				const editor = view.editor;
 				const markdown = editor.getValue();
 				const dateHeading = getMarkdownHeadings(markdown).find(
@@ -3003,103 +3267,14 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				// @ts-ignore
-				const dv = this.app.plugins.plugins.dataview.api;
 				const leaf = this.app.workspace.getLeaf();
 				const file = this.getFileFromLeaf(leaf);
-				// @ts-ignore
-				const uuid = file.basename;
-				const parent = file.parent.name;
-				const cache = this.getFileCacheFromUUID(uuid);
-				if (cache === undefined) {
-					console.warn(`Possible invalid frontmatter for: ${uuid}`);
-					return;
-				}
-
-				if (parent !== Paths.Actions && parent !== Paths.Notes) {
-					new Notice(`Unsuported type: ${parent}`);
-					return;
-				}
-
-				let name = this.getResourceName(cache);
-				if (name === undefined) {
-					new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
-					return;
-				}
-
-				let _closest = 2147483647 * 1000;
-				let _closestUuid = undefined;
-				let closest = undefined;
-
-				if (Helper.isDate(name)) {
-					const dt = new Date(name);
-
-					dv.pages(`"${parent}"`).where((page) => {
-						const _uuid = page.file.name;
-						const _cache = this.getFileCacheFromUUID(_uuid);
-						const _name = this.getResourceName(_cache);
-						if (_name === undefined) {
-							return false;
-						}
-
-						if (!Helper.isDate(_name)) {
-							return false;
-						}
-
-						const _dt = new Date(_name);
-						if (
-							_dt.getTime() > dt.getTime() &&
-							_dt.getTime() < _closest
-						) {
-							_closestUuid = _uuid;
-							_closest = _dt.getTime();
-						}
-
-						return false;
-					});
+				const uuid = this.findClosestResource(file, true);
+				if (uuid === undefined) {
+					new Notice(`Next was not found`);
 				} else {
-					if (parent === Paths.Actions) {
-						new Notice(
-							`Revision is not supported for missions and operations`,
-						);
-						return;
-					}
-
-					const revisions = this.findRevisions(name, false);
-					Assert.True(
-						revisions !== undefined,
-						`Unexpected error, no revision found for ${name}, this should not have happened`,
-					);
-
-					if (revisions.length === 1) {
-						new Notice(`No previous revision found for: ${name}`);
-						return;
-					}
-
-					let currentPos = 0;
-					// locate current position
-					for (const [fRev, cacheRev] of revisions) {
-						if (uuid === fRev.basename) {
-							break;
-						}
-						currentPos++;
-					}
-
-					if (currentPos === revisions.length - 1) {
-						new Notice(`Already at last Revision`);
-						return;
-					}
-
-					Assert.True(
-						currentPos < revisions.length - 1,
-						`Array OOB access`,
-					);
-
-					const [fTarget, cacheTarget] = revisions[currentPos + 1];
-					_closestUuid = fTarget.basename;
+					await leaf.openFile(this.getFileFromUUID(uuid));
 				}
-
-				Assert.True(_closestUuid !== undefined, `Next was not found`);
-				await leaf.openFile(this.getFileFromUUID(_closestUuid));
 			},
 		});
 
@@ -3109,71 +3284,14 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				// @ts-ignore
-				const dv = this.app.plugins.plugins.dataview.api;
-				console.log("goto-prev");
 				const leaf = this.app.workspace.getLeaf();
 				const file = this.getFileFromLeaf(leaf);
-				// @ts-ignore
-				const uuid = file.basename;
-				const parent = file.parent.name;
-				const cache = this.getFileCacheFromUUID(uuid);
-				if (cache === undefined) {
-					new Notice(`Possible invalid frontmatter for: ${uuid}`);
-					return;
+				const uuid = this.findClosestResource(file);
+				if (uuid === undefined) {
+					new Notice(`Prev was not found`);
+				} else {
+					await leaf.openFile(this.getFileFromUUID(uuid));
 				}
-
-				const name = this.getResourceName(cache);
-				if (name === undefined || !Helper.isDate(name)) {
-					new Notice(`Expected format yyyy-mm-dd, got: ${name}`);
-					return;
-				}
-
-				const dt = new Date(name);
-				let closest = undefined;
-				let _closest = 0;
-				let _closestUuid = undefined;
-
-				if (parent !== Paths.Actions && parent !== Paths.Notes) {
-					new Notice(`Unsuported type: ${parent}`);
-					return;
-				}
-
-				dv.pages(`"${parent}"`).where((page) => {
-					const _uuid = page.file.name;
-					const _cache = this.getFileCacheFromUUID(_uuid);
-					const _name = this.getResourceName(_cache);
-					if (_name === undefined) {
-						return false;
-					}
-
-					if (!Helper.isDate(_name)) {
-						return false;
-					}
-
-					const _dt = new Date(_name);
-
-					// if (closest === undefined && _dt.getTime() < dt.getTime()) {
-					// 	page.dt = _dt;
-					// 	closest = page;
-					// }
-					//
-					// if (_dt.getTime() < dt.getTime() && _dt.getTime() > closest.dt.getTime()) {
-					// 	page.dt = _dt;
-					// 	closest = page;
-					// }
-					if (
-						_dt.getTime() < dt.getTime() &&
-						_dt.getTime() > _closest
-					) {
-						_closest = _dt.getTime();
-						_closestUuid = _uuid;
-					}
-
-					return false;
-				});
-
-				Assert.True(_closestUuid !== undefined, `Next was not found`);
-				await leaf.openFile(this.getFileFromUUID(_closestUuid));
 			},
 		});
 
