@@ -1119,7 +1119,7 @@ export default class MyPlugin extends Plugin {
 		return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
 	}
 
-	async insertIndexTemplate(templateAlias: string): Promise<void> {
+	async insertIndexTemplate(templateFile: TFile): Promise<void> {
 		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 		const actionFile = view?.file;
 		if (
@@ -1134,32 +1134,7 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		const nodes = this.getIndexLinkEntries();
-		if (nodes === null) {
-			return;
-		}
-		const templateEntries = nodes.filter(
-			(entry) => entry.alias === templateAlias,
-		);
-		if (templateEntries.length === 0) {
-			new Notice(`Template not found in index: ${templateAlias}`);
-			return;
-		}
-		if (templateEntries.length > 1) {
-			new Notice(`Multiple templates found in index: ${templateAlias}`);
-			return;
-		}
-
-		const templateFile = this.resolveIndexNode(templateEntries[0]);
-		if (templateFile === null) {
-			return;
-		}
-		if (!Helper.isUUID(templateFile.basename)) {
-			new Notice(
-				`Template node filename is not a UUID: ${templateFile.basename}`,
-			);
-			return;
-		}
+		const templateAlias = templateFile.basename;
 
 		const templateMarkdown = await this.app.vault.cachedRead(templateFile);
 		const templateSections = getContentSections(templateMarkdown);
@@ -1215,7 +1190,7 @@ export default class MyPlugin extends Plugin {
 			);
 		}
 
-		const cursor = { line: headingLine + 1, ch: 0 };
+		const cursor = { line: headingLine - 1, ch: 2 };
 		editor.setCursor(cursor);
 		editor.scrollIntoView({ from: cursor, to: cursor }, true);
 		editor.focus();
@@ -2155,6 +2130,47 @@ export default class MyPlugin extends Plugin {
 		);
 
 		this.addCommand({
+			id: "list-projects",
+			name: "List Projects",
+			callback: () => {
+				const projects = [];
+				for (const f of this.app.vault.getFiles()) {
+					if (f.extension != "md") {
+						continue;
+					}
+
+					if (f.path.split("/")[0] != "Actions") {
+						continue;
+					}
+
+					const cache = this.app.metadataCache.getFileCache(f);
+					if (cache === null || cache === undefined) {
+						console.warn(`Note metadata is not ready: ${f}`);
+						continue;
+					}
+
+					if (cache.headings.length < 1) {
+						continue;
+					}
+
+					const headline = this.getResourceName(cache);
+					if (Helper.isDate(headline)) {
+						continue;
+					}
+
+					const uuid = cache.frontmatter.uuid;
+					if (uuid === undefined || uuid === null) {
+						console.warn(`uuid undefined for: ${f.path}`);
+						continue;
+					}
+
+					projects.push(`[[${uuid}|${headline}]]`);
+				}
+				this.app.vault.create(`${uuidv4()}.md`, projects.join("\n"));
+			},
+		});
+
+		this.addCommand({
 			id: "traverse-graph",
 			name: "Traverse Graph",
 			callback: () => {
@@ -2172,7 +2188,7 @@ export default class MyPlugin extends Plugin {
 
 					const cache = this.app.metadataCache.getFileCache(f);
 					if (cache === null || cache === undefined) {
-						console.warn(`Note metadata is not ready: ${f}`);
+						console.warn(`Note metadata is not ready: ${f} `);
 						continue;
 					}
 
@@ -2204,7 +2220,7 @@ export default class MyPlugin extends Plugin {
 				for (const [f, cache] of candidates) {
 					const uuid = cache.frontmatter.uuid;
 					if (uuid === undefined || uuid === null) {
-						console.warn(`uuid undefined for: ${f.path}`);
+						console.warn(`uuid undefined for: ${f.path} `);
 						continue;
 					}
 
@@ -2291,7 +2307,7 @@ export default class MyPlugin extends Plugin {
 						i++;
 					}
 
-					if (inPos === undefined || outPos === undefined) {
+					if (inPos === undefined && outPos === undefined) {
 						continue;
 					}
 
@@ -2308,31 +2324,54 @@ export default class MyPlugin extends Plugin {
 								link.position.start.offset > inPos.start &&
 								link.position.end.offset < inPos.end
 							) {
-								graph[uuid]["in"].push(
-									this.extractUUIDFromLink(link.link),
-								);
+								const linktext = parseLinktext(link.link);
+								const file =
+									this.app.metadataCache.getFirstLinkpathDest(
+										linktext.path,
+										f.path,
+									);
+								// les fichiers non markdown sont ignorés
+								if (
+									!(file instanceof TFile) ||
+									file.extension !== "md"
+								) {
+									continue;
+								}
+								// Verbatims/ et Actions/ sont ignorés
+								if (file.path.split("/")[0] != "Notes") {
+									continue;
+								}
+
+								graph[uuid]["out"].push(file.basename);
 							}
 						}
 					}
+
 					if (outPos !== undefined) {
 						for (const link of cache.links) {
 							if (
 								link.position.start.offset > outPos.start &&
 								link.position.end.offset < outPos.end
 							) {
-								// const linktext = parseLinktext(entry.target);
-								// const file = this.app.metadataCache.getFirstLinkpathDest(
-								// 	linktext.path,
-								// 	INDEX_NOTE_PATH,
-								// );
-								// if (!(file instanceof TFile) || file.extension !== "md") {
-								// 	new Notice(`Index node not found: ${entry.alias}`);
-								// 	return null;
-								// }
+								const linktext = parseLinktext(link.link);
+								const file =
+									this.app.metadataCache.getFirstLinkpathDest(
+										linktext.path,
+										f.path,
+									);
+								// les fichiers non markdown sont ignorés
+								if (
+									!(file instanceof TFile) ||
+									file.extension !== "md"
+								) {
+									continue;
+								}
+								// Verbatims/ et Actions/ sont ignorés
+								if (file.path.split("/")[0] != "Notes") {
+									continue;
+								}
 
-								graph[uuid]["out"].push(
-									this.extractUUIDFromLink(link.link),
-								);
+								graph[uuid]["out"].push(file.basename);
 							}
 						}
 					}
@@ -2341,12 +2380,25 @@ export default class MyPlugin extends Plugin {
 				// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
 				for (const id of Object.keys(graph)) {
 					for (const node of graph[id]["in"]) {
-						console.log(node);
-						graph[node]["out"].push(id);
+						if (graph[node] === undefined) {
+							graph[node] = {
+								in: [],
+								out: [id],
+							};
+						} else {
+							graph[node]["out"].push(id);
+						}
 					}
 
 					for (const node of graph[id]["out"]) {
-						graph[node]["in"].push(id);
+						if (graph[node] === undefined) {
+							graph[node] = {
+								in: [id],
+								out: [],
+							};
+						} else {
+							graph[node]["in"].push(id);
+						}
 					}
 				}
 
@@ -2378,12 +2430,16 @@ export default class MyPlugin extends Plugin {
 			id: "sol-lun-cal",
 			name: "Solar Lunar Calendar",
 			callback: () => {
-				const view =
-					this.app.workspace.getActiveViewOfType(MarkdownView);
-				const file = view?.file;
+				const leaf = this.app.workspace.getLeaf();
+				const file = this.getFileFromLeaf(leaf);
+				if (file === undefined) {
+					console.warn(
+						`No file is opened in current leaf (supposed empty tab)`,
+					);
+					return;
+				}
+
 				if (
-					view === null ||
-					!(file instanceof TFile) ||
 					file.extension !== "md" ||
 					!file.path.startsWith(`${Paths.Actions}/`)
 				) {
@@ -2893,6 +2949,11 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
+				if (parent !== Paths.Actions && parent !== Paths.Notes) {
+					new Notice(`Unsuported type: ${parent}`);
+					return;
+				}
+
 				let name = this.getResourceName(cache);
 				if (name === undefined || !Helper.isDate(name)) {
 					new Notice(`Expected format yyyy-mm-dd, got: ${name}`);
@@ -2901,11 +2962,6 @@ export default class MyPlugin extends Plugin {
 
 				const dt = new Date(name);
 				let closest = undefined;
-
-				if (parent !== Paths.Actions && parent !== Paths.Notes) {
-					new Notice(`Unsuported type: ${parent}`);
-					return;
-				}
 
 				let _closest = 2147483647 * 1000;
 				let _closestUuid = undefined;
@@ -3675,7 +3731,6 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			const cache = this.app.metadataCache.getFileCache(file);
 			if (cache === undefined || cache === null) {
-				console.warn(`Possible invalid frontmatter for: ${uuid} `);
 				return;
 			}
 
@@ -3838,7 +3893,68 @@ export default class MyPlugin extends Plugin {
 
 	async generateActionFromTemplate(): Promise<void> {
 		await this.action();
-		await this.insertIndexTemplate(PLANNING_DOSHA_TEMPLATE_ALIAS);
+
+		const candidates = [];
+
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != "Notes") {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (headline !== "template planning") {
+				continue;
+			}
+
+			candidates.push([f, cache]);
+		}
+
+		if (candidates.length === 0) {
+			new Notice(`Could not find a "template planning"`);
+			return;
+		}
+
+		candidates.sort((a, b) => {
+			const [fA, cacheA] = a;
+			const [fB, cacheB] = b;
+			const dtARaw = cacheA?.frontmatter?.created_at;
+			const dtBRaw = cacheB?.frontmatter?.created_at;
+
+			if (dtARaw === undefined) {
+				console.warn(`Invalid frontmatter for ${fA.basename}`);
+				return -1;
+			} else if (dtBRaw === undefined) {
+				console.warn(`Invalid frontmatter for ${fB.basename}`);
+				return 1;
+			}
+
+			const dtA = new Date(dtARaw);
+			const dtB = new Date(dtBRaw);
+
+			return dtB.getTime() - dtA.getTime();
+		});
+
+		const [template, _] = candidates[0];
+
+		await this.insertIndexTemplate(template);
 	}
 
 	async action(): Promise<TFile> {
@@ -3851,7 +3967,7 @@ export default class MyPlugin extends Plugin {
 		};
 
 		note.path = `${Paths.Actions}/${note.uuid}.md`;
-		note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# \n## content\n\n`;
+		note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# \n## content`;
 
 		const file = await this.app.vault.create(note.path, note.data);
 		const active = this.app.workspace.getLeaf();
