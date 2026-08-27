@@ -1104,6 +1104,72 @@ export default class MyPlugin extends Plugin {
 		return file;
 	}
 
+	findRevisions(name: string, reverse: boolean = true): Any {
+		const candidates = [];
+
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != "Notes") {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (headline !== name) {
+				continue;
+			}
+
+			candidates.push([f, cache]);
+		}
+
+		if (candidates.length === 0) {
+			new Notice(`Could not find a "template planning"`);
+			return;
+		}
+
+		candidates.sort((a, b) => {
+			const [fA, cacheA] = a;
+			const [fB, cacheB] = b;
+			const dtARaw = cacheA?.frontmatter?.created_at;
+			const dtBRaw = cacheB?.frontmatter?.created_at;
+
+			if (dtARaw === undefined) {
+				console.warn(`Invalid frontmatter for ${fA.basename}`);
+				return -1;
+			} else if (dtBRaw === undefined) {
+				console.warn(`Invalid frontmatter for ${fB.basename}`);
+				return 1;
+			}
+
+			const dtA = new Date(dtARaw);
+			const dtB = new Date(dtBRaw);
+
+			if (reverse) {
+				return dtB.getTime() - dtA.getTime();
+			} else {
+				return dtA.getTime() - dtB.getTime();
+			}
+		});
+
+		return candidates;
+	}
+
 	isExcludedIndexNode(entry: IndexLinkEntry): boolean {
 		const linktext = parseLinktext(entry.target);
 		const file = this.app.metadataCache.getFirstLinkpathDest(
@@ -2955,40 +3021,82 @@ export default class MyPlugin extends Plugin {
 				}
 
 				let name = this.getResourceName(cache);
-				if (name === undefined || !Helper.isDate(name)) {
-					new Notice(`Expected format yyyy-mm-dd, got: ${name}`);
+				if (name === undefined) {
+					new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
 					return;
 				}
 
-				const dt = new Date(name);
-				let closest = undefined;
-
 				let _closest = 2147483647 * 1000;
 				let _closestUuid = undefined;
+				let closest = undefined;
 
-				dv.pages(`"${parent}"`).where((page) => {
-					const _uuid = page.file.name;
-					const _cache = this.getFileCacheFromUUID(_uuid);
-					const _name = this.getResourceName(_cache);
-					if (_name === undefined) {
+				if (Helper.isDate(name)) {
+					const dt = new Date(name);
+
+					dv.pages(`"${parent}"`).where((page) => {
+						const _uuid = page.file.name;
+						const _cache = this.getFileCacheFromUUID(_uuid);
+						const _name = this.getResourceName(_cache);
+						if (_name === undefined) {
+							return false;
+						}
+
+						if (!Helper.isDate(_name)) {
+							return false;
+						}
+
+						const _dt = new Date(_name);
+						if (
+							_dt.getTime() > dt.getTime() &&
+							_dt.getTime() < _closest
+						) {
+							_closestUuid = _uuid;
+							_closest = _dt.getTime();
+						}
+
 						return false;
+					});
+				} else {
+					if (parent === Paths.Actions) {
+						new Notice(
+							`Revision is not supported for missions and operations`,
+						);
+						return;
 					}
 
-					if (!Helper.isDate(_name)) {
-						return false;
+					const revisions = this.findRevisions(name, false);
+					Assert.True(
+						revisions !== undefined,
+						`Unexpected error, no revision found for ${name}, this should not have happened`,
+					);
+
+					if (revisions.length === 1) {
+						new Notice(`No previous revision found for: ${name}`);
+						return;
 					}
 
-					const _dt = new Date(_name);
-					if (
-						_dt.getTime() > dt.getTime() &&
-						_dt.getTime() < _closest
-					) {
-						_closestUuid = _uuid;
-						_closest = _dt.getTime();
+					let currentPos = 0;
+					// locate current position
+					for (const [fRev, cacheRev] of revisions) {
+						if (uuid === fRev.basename) {
+							break;
+						}
+						currentPos++;
 					}
 
-					return false;
-				});
+					if (currentPos === revisions.length - 1) {
+						new Notice(`Already at last Revision`);
+						return;
+					}
+
+					Assert.True(
+						currentPos < revisions.length - 1,
+						`Array OOB access`,
+					);
+
+					const [fTarget, cacheTarget] = revisions[currentPos + 1];
+					_closestUuid = fTarget.basename;
+				}
 
 				Assert.True(_closestUuid !== undefined, `Next was not found`);
 				await leaf.openFile(this.getFileFromUUID(_closestUuid));
