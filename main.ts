@@ -1228,17 +1228,22 @@ export default class MyPlugin extends Plugin {
 				};
 			}
 
-			if (outPos !== undefined) {
+			const processLinks = function(cache, f, graph, tPos, direction) {
 				for (const link of cache.links) {
-					if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
-						console.log(
-							`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
-						);
-					}
+					// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
+					// 	console.log(
+					// 		`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
+					// 	);
+					// }
+					Assert.True(cache !== undefined, "cache is undefined");
+					Assert.True(f !== undefined, "f is undefined");
+					Assert.True(graph !== undefined, "graph is undefined");
+					Assert.True(tPos !== undefined, "tPos is undefined");
+					Assert.True(direction !== undefined, "direction is undefined");
 
 					if (
-						link.position.start.offset > outPos.start &&
-						link.position.end.offset <= outPos.end
+						link.position.start.offset > tPos.start &&
+						link.position.end.offset <= tPos.end
 					) {
 						const linktext = parseLinktext(link.link);
 						const file =
@@ -1262,417 +1267,460 @@ export default class MyPlugin extends Plugin {
 							continue;
 						}
 
-						if (!graph[uuid]["out"].contains(file.basename)) {
-							graph[uuid]["out"].push(file.basename);
+						if (!graph[uuid][direction].contains(file.basename)) {
+							graph[uuid][direction].push(file.basename);
 						}
+					}
+				}
+
+				processLinks(cache, f, graph, outPos, "out");
+				processLinks(cache, f, graph, inPos, "in");
+
+				// if (outPos !== undefined) {
+				// 	for (const link of cache.links) {
+				// 		// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
+				// 		// 	console.log(
+				// 		// 		`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
+				// 		// 	);
+				// 		// }
+
+				// 		if (
+				// 			link.position.start.offset > outPos.start &&
+				// 			link.position.end.offset <= outPos.end
+				// 		) {
+				// 			const linktext = parseLinktext(link.link);
+				// 			const file =
+				// 				this.app.metadataCache.getFirstLinkpathDest(
+				// 					linktext.path,
+				// 					f.path,
+				// 				);
+				// 			// les fichiers non markdown sont ignorés
+				// 			if (
+				// 				!(file instanceof TFile) ||
+				// 				file.extension !== "md"
+				// 			) {
+				// 				continue;
+				// 			}
+				// 			// Verbatims/ et Actions/ sont ignorés
+				// 			if (file.path.split("/")[0] != "Notes") {
+				// 				continue;
+				// 			}
+
+				// 			if (file.basename === uuid) {
+				// 				continue;
+				// 			}
+
+				// 			if (!graph[uuid]["out"].contains(file.basename)) {
+				// 				graph[uuid]["out"].push(file.basename);
+				// 			}
+				// 		}
+				// 	}
+				// }
+
+				// if (inPos !== undefined) {
+				// 	for (const link of cache.links) {
+				// 		// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
+				// 		// 	console.log(
+				// 		// 		`\nlink.original: ${link.original}\ninPos.start: ${outPos.start}\ninPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
+				// 		// 	);
+				// 		// }
+				// 		if (
+				// 			link.position.start.offset > inPos.start &&
+				// 			link.position.end.offset <= inPos.end
+				// 		) {
+				// 			const linktext = parseLinktext(link.link);
+				// 			const file =
+				// 				this.app.metadataCache.getFirstLinkpathDest(
+				// 					linktext.path,
+				// 					f.path,
+				// 				);
+				// 			// les fichiers non markdown sont ignorés
+				// 			if (
+				// 				!(file instanceof TFile) ||
+				// 				file.extension !== "md"
+				// 			) {
+				// 				continue;
+				// 			}
+				// 			// Verbatims/ et Actions/ sont ignorés
+				// 			if (file.path.split("/")[0] != "Notes") {
+				// 				continue;
+				// 			}
+
+				// 			if (file.basename === uuid) {
+				// 				continue;
+				// 			}
+
+				// 			if (!graph[uuid]["in"].contains(file.basename)) {
+				// 				graph[uuid]["in"].push(file.basename);
+				// 			}
+				// 		}
+				// 	}
+				// }
+			}
+
+			// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
+			for (const id of Object.keys(graph)) {
+				for (const node of graph[id]["in"]) {
+					if (graph[node] === undefined) {
+						graph[node] = {
+							in: [],
+							out: [],
+						};
+					}
+				}
+
+				for (const node of graph[id]["out"]) {
+					if (graph[node] === undefined) {
+						graph[node] = {
+							in: [],
+							out: [],
+						};
 					}
 				}
 			}
 
-			if (inPos !== undefined) {
-				for (const link of cache.links) {
-					if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
-						console.log(
-							`\nlink.original: ${link.original}\ninPos.start: ${outPos.start}\ninPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
-						);
-					}
-					if (
-						link.position.start.offset > inPos.start &&
-						link.position.end.offset <= inPos.end
-					) {
-						const linktext = parseLinktext(link.link);
-						const file =
-							this.app.metadataCache.getFirstLinkpathDest(
-								linktext.path,
-								f.path,
-							);
-						// les fichiers non markdown sont ignorés
-						if (
-							!(file instanceof TFile) ||
-							file.extension !== "md"
-						) {
-							continue;
-						}
-						// Verbatims/ et Actions/ sont ignorés
-						if (file.path.split("/")[0] != "Notes") {
-							continue;
-						}
-
-						if (file.basename === uuid) {
-							continue;
-						}
-
-						if (!graph[uuid]["in"].contains(file.basename)) {
-							graph[uuid]["in"].push(file.basename);
-						}
-					}
-				}
-			}
+			return graph;
 		}
 
-		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
-		for (const id of Object.keys(graph)) {
-			for (const node of graph[id]["in"]) {
-				if (graph[node] === undefined) {
-					graph[node] = {
-						in: [],
-						out: [],
-					};
-				}
-			}
-
-			for (const node of graph[id]["out"]) {
-				if (graph[node] === undefined) {
-					graph[node] = {
-						in: [],
-						out: [],
-					};
-				}
-			}
-		}
-
-		return graph;
-	}
-
-	findClosestResource(file: TFile, next: boolean = false) {
-		// @ts-ignore
-		const uuid = file.basename;
-		const parent = file.parent.name;
-		const cache = this.getFileCacheFromUUID(uuid);
-		if (cache === undefined) {
-			console.warn(`Possible invalid frontmatter for: ${uuid}`);
-			return;
-		}
-
-		if (parent !== Paths.Actions && parent !== Paths.Notes) {
-			new Notice(`Unsuported type: ${parent}`);
-			return;
-		}
-
-		let name = this.getResourceName(cache);
-		if (name === undefined) {
-			new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
-			return;
-		}
-
-		let _closestUuid = undefined;
-
-		if (Helper.isDate(name)) {
-			const dtIn = new Date(name);
-			let dtOut = undefined;
-
-			if (next) {
-				dtOut = new Date(dtIn.getTime() + 24 * 60 * 60 * 1000);
-			} else {
-				dtOut = new Date(dtIn.getTime() - 24 * 60 * 60 * 1000);
-			}
-
-			let fLog = undefined;
-			let cacheLog = undefined;
-			if (parent === Paths.Actions) {
-				[fLog, cacheLog] = this.findPlanningEntryByDate(
-					dtOut.toISOString().substring(0, 10),
-				);
-			} else {
-				[fLog, cacheLog] = this.findLogEntryByDate(
-					dtOut.toISOString().substring(0, 10),
-				);
-			}
-
-			if (fLog === undefined || cacheLog === undefined) {
-				console.warn(
-					`There was a problem with date: ${name}, next day: ${dtOut.toISOString().substring(0, 10)}`,
-				);
-				return;
-			}
-			_closestUuid = fLog.basename;
-		} else {
-			if (parent === Paths.Actions) {
-				new Notice(
-					`Revision is not supported for missions and operations`,
-				);
+		findClosestResource(file: TFile, next: boolean = false) {
+			// @ts-ignore
+			const uuid = file.basename;
+			const parent = file.parent.name;
+			const cache = this.getFileCacheFromUUID(uuid);
+			if (cache === undefined) {
+				console.warn(`Possible invalid frontmatter for: ${uuid}`);
 				return;
 			}
 
-			let revisions = undefined;
-			if (next) {
-				revisions = this.findRevisions(name, false);
-			} else {
-				revisions = this.findRevisions(name, true);
+			if (parent !== Paths.Actions && parent !== Paths.Notes) {
+				new Notice(`Unsuported type: ${parent}`);
+				return;
 			}
+
+			let name = this.getResourceName(cache);
+			if (name === undefined) {
+				new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
+				return;
+			}
+
+			let _closestUuid = undefined;
+
+			if (Helper.isDate(name)) {
+				const dtIn = new Date(name);
+				let dtOut = undefined;
+
+				if (next) {
+					dtOut = new Date(dtIn.getTime() + 24 * 60 * 60 * 1000);
+				} else {
+					dtOut = new Date(dtIn.getTime() - 24 * 60 * 60 * 1000);
+				}
+
+				let fLog = undefined;
+				let cacheLog = undefined;
+				if (parent === Paths.Actions) {
+					[fLog, cacheLog] = this.findPlanningEntryByDate(
+						dtOut.toISOString().substring(0, 10),
+					);
+				} else {
+					[fLog, cacheLog] = this.findLogEntryByDate(
+						dtOut.toISOString().substring(0, 10),
+					);
+				}
+
+				if (fLog === undefined || cacheLog === undefined) {
+					console.warn(
+						`There was a problem with date: ${name}, next day: ${dtOut.toISOString().substring(0, 10)}`,
+					);
+					return;
+				}
+				_closestUuid = fLog.basename;
+			} else {
+				if (parent === Paths.Actions) {
+					new Notice(
+						`Revision is not supported for missions and operations`,
+					);
+					return;
+				}
+
+				let revisions = undefined;
+				if (next) {
+					revisions = this.findRevisions(name, false);
+				} else {
+					revisions = this.findRevisions(name, true);
+				}
+				Assert.True(
+					revisions !== undefined,
+					`Unexpected error, no revision found for ${name}, this should not have happened`,
+				);
+
+				if (revisions.length === 1) {
+					new Notice(`No previous revision found for: ${name}`);
+					return;
+				}
+
+				let currentPos = 0;
+				// locate current position
+				for (const [fRev, cacheRev] of revisions) {
+					if (uuid === fRev.basename) {
+						break;
+					}
+					currentPos++;
+				}
+
+				if (currentPos === revisions.length - 1) {
+					new Notice(`Already at last Revision`);
+					return;
+				}
+
+				Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
+
+				const [fTarget, cacheTarget] = revisions[currentPos + 1];
+				_closestUuid = fTarget.basename;
+			}
+
+			return _closestUuid;
+		}
+
+		findByName(name: string, path: string) {
+			if (path !== undefined) {
+				console.log("findByName is not implemented for Actions");
+				return;
+			}
+
+			const revisions = this.findRevisions(name, true);
+			if (revisions === undefined) {
+				return;
+			}
+
 			Assert.True(
-				revisions !== undefined,
-				`Unexpected error, no revision found for ${name}, this should not have happened`,
+				revisions.length > 0,
+				"revisions should contain at least 1 element at this point",
 			);
 
-			if (revisions.length === 1) {
-				new Notice(`No previous revision found for: ${name}`);
-				return;
-			}
+			return revisions[0];
+		}
 
-			let currentPos = 0;
-			// locate current position
-			for (const [fRev, cacheRev] of revisions) {
-				if (uuid === fRev.basename) {
-					break;
+		resolveIndexNode(entry: IndexLinkEntry): TFile | null {
+			const linktext = parseLinktext(entry.target);
+			const file = this.app.metadataCache.getFirstLinkpathDest(
+				linktext.path,
+				INDEX_NOTE_PATH,
+			);
+			if (!(file instanceof TFile) || file.extension !== "md") {
+				new Notice(`Index node not found: ${entry.alias}`);
+				return null;
+			}
+			return file;
+		}
+
+		findRevisions(name: string, reverse: boolean = true): Any {
+			const candidates = [];
+
+			for (const f of this.app.vault.getFiles()) {
+				if (f.extension != "md") {
+					continue;
 				}
-				currentPos++;
+
+				if (f.path.split("/")[0] != "Notes") {
+					continue;
+				}
+
+				const cache = this.app.metadataCache.getFileCache(f);
+				if (cache === null || cache === undefined) {
+					console.warn(`Note metadata is not ready: ${f} `);
+					continue;
+				}
+
+				if (cache.headings.length < 1) {
+					continue;
+				}
+
+				const headline = this.getResourceName(cache);
+				if (Helper.isDate(headline)) {
+					continue;
+				}
+
+				if (headline !== name) {
+					continue;
+				}
+
+				candidates.push([f, cache]);
 			}
 
-			if (currentPos === revisions.length - 1) {
-				new Notice(`Already at last Revision`);
+			if (candidates.length === 0) {
+				new Notice(`Could not find a "template planning"`);
 				return;
 			}
 
-			Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
+			candidates.sort((a, b) => {
+				const [fA, cacheA] = a;
+				const [fB, cacheB] = b;
+				const dtARaw = cacheA?.frontmatter?.created_at;
+				const dtBRaw = cacheB?.frontmatter?.created_at;
 
-			const [fTarget, cacheTarget] = revisions[currentPos + 1];
-			_closestUuid = fTarget.basename;
+				if (dtARaw === undefined) {
+					console.warn(`Invalid frontmatter for ${fA.basename}`);
+					return -1;
+				} else if (dtBRaw === undefined) {
+					console.warn(`Invalid frontmatter for ${fB.basename}`);
+					return 1;
+				}
+
+				const dtA = new Date(dtARaw);
+				const dtB = new Date(dtBRaw);
+
+				if (reverse) {
+					return dtB.getTime() - dtA.getTime();
+				} else {
+					return dtA.getTime() - dtB.getTime();
+				}
+			});
+
+			return candidates;
 		}
 
-		return _closestUuid;
-	}
+		findAllLogs(
+			year: string = undefined,
+			month: string = undefined,
+			reverse: boolean = false,
+		): Any {
+			const candidates = [];
 
-	findByName(name: string, path: string) {
-		if (path !== undefined) {
-			console.log("findByName is not implemented for Actions");
-			return;
+			for (const f of this.app.vault.getFiles()) {
+				if (f.extension != "md") {
+					continue;
+				}
+
+				if (f.path.split("/")[0] != "Notes") {
+					continue;
+				}
+
+				const cache = this.app.metadataCache.getFileCache(f);
+				if (cache === null || cache === undefined) {
+					console.warn(`Note metadata is not ready: ${f} `);
+					continue;
+				}
+
+				if (cache.headings.length < 1) {
+					continue;
+				}
+
+				const headline = this.getResourceName(cache);
+				if (!Helper.isDate(headline)) {
+					continue;
+				}
+
+				if (year !== undefined && headline.substring(0, 4) !== year) {
+					continue;
+				}
+
+				if (month !== undefined && headline.substring(5, 7) !== month) {
+					continue;
+				}
+
+				candidates.push([f.basename, headline, f, cache]);
+			}
+
+			if (candidates.length === 0) {
+				return;
+			}
+
+			candidates.sort((a, b) => {
+				const [uuidA, headlineA, fA, cacheA] = a;
+				const [uuidB, headlineB, fB, cacheB] = b;
+
+				let dtA = undefined;
+				let dtB = undefined;
+
+				try {
+					dtA = new Date(headlineA);
+				} catch {
+					console.warn(`Invalid date ${fA.basename}`);
+					return -1;
+				}
+
+				try {
+					dtB = new Date(headlineB);
+				} catch {
+					console.warn(`Invalid date ${fB.basename}`);
+					return -1;
+				}
+
+				if (reverse) {
+					return dtB.getTime() - dtA.getTime();
+				} else {
+					return dtA.getTime() - dtB.getTime();
+				}
+			});
+
+			return candidates;
 		}
 
-		const revisions = this.findRevisions(name, true);
-		if (revisions === undefined) {
-			return;
+		findLastRevisionOf(name: string) {
+			return this.findRevisions(name, true);
 		}
 
-		Assert.True(
-			revisions.length > 0,
-			"revisions should contain at least 1 element at this point",
-		);
+		findResourceByDate(date: string, path: string) {
+			for (const f of this.app.vault.getFiles()) {
+				if (f.extension != "md") {
+					continue;
+				}
 
-		return revisions[0];
-	}
+				if (f.path.split("/")[0] != path) {
+					continue;
+				}
 
-	resolveIndexNode(entry: IndexLinkEntry): TFile | null {
-		const linktext = parseLinktext(entry.target);
-		const file = this.app.metadataCache.getFirstLinkpathDest(
-			linktext.path,
-			INDEX_NOTE_PATH,
-		);
-		if (!(file instanceof TFile) || file.extension !== "md") {
-			new Notice(`Index node not found: ${entry.alias}`);
-			return null;
-		}
-		return file;
-	}
+				const cache = this.app.metadataCache.getFileCache(f);
+				if (cache === null || cache === undefined) {
+					console.warn(`Note metadata is not ready: ${f} `);
+					continue;
+				}
 
-	findRevisions(name: string, reverse: boolean = true): Any {
-		const candidates = [];
+				if (cache.headings.length < 1) {
+					continue;
+				}
 
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
+				const headline = this.getResourceName(cache);
+				if (!Helper.isDate(headline)) {
+					continue;
+				}
+
+				if (headline === date) {
+					return [f, cache];
+				}
 			}
 
-			if (f.path.split("/")[0] != "Notes") {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (Helper.isDate(headline)) {
-				continue;
-			}
-
-			if (headline !== name) {
-				continue;
-			}
-
-			candidates.push([f, cache]);
+			return [undefined, undefined];
 		}
 
-		if (candidates.length === 0) {
-			new Notice(`Could not find a "template planning"`);
-			return;
+		findLogEntryByDate(date: string) {
+			return this.findResourceByDate(date, "Notes");
 		}
 
-		candidates.sort((a, b) => {
-			const [fA, cacheA] = a;
-			const [fB, cacheB] = b;
-			const dtARaw = cacheA?.frontmatter?.created_at;
-			const dtBRaw = cacheB?.frontmatter?.created_at;
-
-			if (dtARaw === undefined) {
-				console.warn(`Invalid frontmatter for ${fA.basename}`);
-				return -1;
-			} else if (dtBRaw === undefined) {
-				console.warn(`Invalid frontmatter for ${fB.basename}`);
-				return 1;
-			}
-
-			const dtA = new Date(dtARaw);
-			const dtB = new Date(dtBRaw);
-
-			if (reverse) {
-				return dtB.getTime() - dtA.getTime();
-			} else {
-				return dtA.getTime() - dtB.getTime();
-			}
-		});
-
-		return candidates;
-	}
-
-	findAllLogs(
-		year: string = undefined,
-		month: string = undefined,
-		reverse: boolean = false,
-	): Any {
-		const candidates = [];
-
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
-			}
-
-			if (f.path.split("/")[0] != "Notes") {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (!Helper.isDate(headline)) {
-				continue;
-			}
-
-			if (year !== undefined && headline.substring(0, 4) !== year) {
-				continue;
-			}
-
-			if (month !== undefined && headline.substring(5, 7) !== month) {
-				continue;
-			}
-
-			candidates.push([f.basename, headline, f, cache]);
+		findPlanningEntryByDate(date: string) {
+			return this.findResourceByDate(date, "Actions");
 		}
 
-		if (candidates.length === 0) {
-			return;
+		isExcludedIndexNode(entry: IndexLinkEntry): boolean {
+			const linktext = parseLinktext(entry.target);
+			const file = this.app.metadataCache.getFirstLinkpathDest(
+				linktext.path,
+				INDEX_NOTE_PATH,
+			);
+			if (file instanceof TFile) {
+				return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(file.basename);
+			}
+
+			const filename = linktext.path.split("/").pop() ?? "";
+			const basename = filename.replace(/\.md$/i, "");
+			return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
 		}
 
-		candidates.sort((a, b) => {
-			const [uuidA, headlineA, fA, cacheA] = a;
-			const [uuidB, headlineB, fB, cacheB] = b;
-
-			let dtA = undefined;
-			let dtB = undefined;
-
-			try {
-				dtA = new Date(headlineA);
-			} catch {
-				console.warn(`Invalid date ${fA.basename}`);
-				return -1;
-			}
-
-			try {
-				dtB = new Date(headlineB);
-			} catch {
-				console.warn(`Invalid date ${fB.basename}`);
-				return -1;
-			}
-
-			if (reverse) {
-				return dtB.getTime() - dtA.getTime();
-			} else {
-				return dtA.getTime() - dtB.getTime();
-			}
-		});
-
-		return candidates;
-	}
-
-	findLastRevisionOf(name: string) {
-		return this.findRevisions(name, true);
-	}
-
-	findResourceByDate(date: string, path: string) {
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
-			}
-
-			if (f.path.split("/")[0] != path) {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (!Helper.isDate(headline)) {
-				continue;
-			}
-
-			if (headline === date) {
-				return [f, cache];
-			}
-		}
-
-		return [undefined, undefined];
-	}
-
-	findLogEntryByDate(date: string) {
-		return this.findResourceByDate(date, "Notes");
-	}
-
-	findPlanningEntryByDate(date: string) {
-		return this.findResourceByDate(date, "Actions");
-	}
-
-	isExcludedIndexNode(entry: IndexLinkEntry): boolean {
-		const linktext = parseLinktext(entry.target);
-		const file = this.app.metadataCache.getFirstLinkpathDest(
-			linktext.path,
-			INDEX_NOTE_PATH,
-		);
-		if (file instanceof TFile) {
-			return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(file.basename);
-		}
-
-		const filename = linktext.path.split("/").pop() ?? "";
-		const basename = filename.replace(/\.md$/i, "");
-		return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
-	}
-
-	async insertIndexTemplate(templateFile: TFile): Promise<void> {
-		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-		const actionFile = view?.file;
-		if (
-			view === null ||
+	async insertIndexTemplate(templateFile: TFile): Promise < void> {
+			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+			const actionFile = view?.file;
+			if(
+				view === null ||
 			!(actionFile instanceof TFile) ||
 			actionFile.extension !== "md" ||
 			!actionFile.path.startsWith(`${Paths.Actions}/`)
