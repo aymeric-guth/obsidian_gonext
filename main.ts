@@ -1129,9 +1129,7 @@ export default class MyPlugin extends Plugin {
 				}
 
 				if (
-					["refs", "Refs", "index", "Index", "logs"].contains(
-						heading.heading,
-					)
+					["refs", "Refs", "index", "Index"].contains(heading.heading)
 				) {
 					candidates.push([f, cache]);
 					break;
@@ -1184,8 +1182,7 @@ export default class MyPlugin extends Plugin {
 					}
 				} else if (
 					heading.heading === "index" ||
-					heading.heading === "Index" ||
-					heading.heading === "logs"
+					heading.heading === "Index"
 				) {
 					// vilain copié collé
 					if (cache.headings.length === i + 1) {
@@ -1231,42 +1228,17 @@ export default class MyPlugin extends Plugin {
 				};
 			}
 
-			if (inPos !== undefined) {
-				for (const link of cache.links) {
-					if (
-						link.position.start.offset > inPos.start &&
-						link.position.end.offset < inPos.end
-					) {
-						const linktext = parseLinktext(link.link);
-						const file =
-							this.app.metadataCache.getFirstLinkpathDest(
-								linktext.path,
-								f.path,
-							);
-						// les fichiers non markdown sont ignorés
-						if (
-							!(file instanceof TFile) ||
-							file.extension !== "md"
-						) {
-							continue;
-						}
-						// Verbatims/ et Actions/ sont ignorés
-						if (file.path.split("/")[0] != "Notes") {
-							continue;
-						}
-
-						if (!graph[uuid]["in"].contains(file.basename)) {
-							graph[uuid]["in"].push(file.basename);
-						}
-					}
-				}
-			}
-
 			if (outPos !== undefined) {
 				for (const link of cache.links) {
+					if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
+						console.log(
+							`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
+						);
+					}
+
 					if (
 						link.position.start.offset > outPos.start &&
-						link.position.end.offset < outPos.end
+						link.position.end.offset <= outPos.end
 					) {
 						const linktext = parseLinktext(link.link);
 						const file =
@@ -1283,6 +1255,10 @@ export default class MyPlugin extends Plugin {
 						}
 						// Verbatims/ et Actions/ sont ignorés
 						if (file.path.split("/")[0] != "Notes") {
+							continue;
+						}
+
+						if (file.basename === uuid) {
 							continue;
 						}
 
@@ -1292,32 +1268,68 @@ export default class MyPlugin extends Plugin {
 					}
 				}
 			}
+
+			if (inPos !== undefined) {
+				for (const link of cache.links) {
+					if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
+						console.log(
+							`\nlink.original: ${link.original}\ninPos.start: ${outPos.start}\ninPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
+						);
+					}
+					if (
+						link.position.start.offset > inPos.start &&
+						link.position.end.offset <= inPos.end
+					) {
+						const linktext = parseLinktext(link.link);
+						const file =
+							this.app.metadataCache.getFirstLinkpathDest(
+								linktext.path,
+								f.path,
+							);
+						// les fichiers non markdown sont ignorés
+						if (
+							!(file instanceof TFile) ||
+							file.extension !== "md"
+						) {
+							continue;
+						}
+						// Verbatims/ et Actions/ sont ignorés
+						if (file.path.split("/")[0] != "Notes") {
+							continue;
+						}
+
+						if (file.basename === uuid) {
+							continue;
+						}
+
+						if (!graph[uuid]["in"].contains(file.basename)) {
+							graph[uuid]["in"].push(file.basename);
+						}
+					}
+				}
+			}
 		}
 
 		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
-		// for (const id of Object.keys(graph)) {
-		// 	for (const node of graph[id]["in"]) {
-		// 		if (graph[node] === undefined) {
-		// 			graph[node] = {
-		// 				in: [],
-		// 				out: [id],
-		// 			};
-		// 		} else if (!graph[node]["out"].contains(id)) {
-		// 			graph[node]["out"].push(id);
-		// 		}
-		// 	}
+		for (const id of Object.keys(graph)) {
+			for (const node of graph[id]["in"]) {
+				if (graph[node] === undefined) {
+					graph[node] = {
+						in: [],
+						out: [],
+					};
+				}
+			}
 
-		// 	for (const node of graph[id]["out"]) {
-		// 		if (graph[node] === undefined) {
-		// 			graph[node] = {
-		// 				in: [id],
-		// 				out: [],
-		// 			};
-		// 		} else if (!graph[node]["in"].contains(id)) {
-		// 			graph[node]["in"].push(id);
-		// 		}
-		// 	}
-		// }
+			for (const node of graph[id]["out"]) {
+				if (graph[node] === undefined) {
+					graph[node] = {
+						in: [],
+						out: [],
+					};
+				}
+			}
+		}
 
 		return graph;
 	}
@@ -2759,9 +2771,9 @@ export default class MyPlugin extends Plugin {
 
 					const name = this.getResourceName(cache);
 					// ignoring logs at this point
-					// if (Helper.isDate(name)) {
-					// 	continue;
-					// }
+					if (Helper.isDate(name)) {
+						continue;
+					}
 
 					if (!visited.contains(f.basename)) {
 						if (!omegas.contains(f.basename)) {
@@ -3351,9 +3363,14 @@ export default class MyPlugin extends Plugin {
 			name: "Open Index",
 			// @ts-ignore
 			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/eec0a297-982c-471c-9748-4943ec45fe94.md",
-				);
+				const index = this.findLastRevisionOf("index");
+				if (index === undefined || index.length === 0) {
+					new Notice(`Index not found`);
+					return;
+				}
+
+				const [fIndex, _] = index[0];
+				this.openViewInNewTabIfNotOpened(fIndex.path);
 			},
 		});
 
