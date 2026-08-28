@@ -1129,7 +1129,9 @@ export default class MyPlugin extends Plugin {
 				}
 
 				if (
-					["refs", "Refs", "index", "Index"].contains(heading.heading)
+					["refs", "Refs", "index", "Index", "logs"].contains(
+						heading.heading,
+					)
 				) {
 					candidates.push([f, cache]);
 					break;
@@ -1182,7 +1184,8 @@ export default class MyPlugin extends Plugin {
 					}
 				} else if (
 					heading.heading === "index" ||
-					heading.heading === "Index"
+					heading.heading === "Index" ||
+					heading.heading === "logs"
 				) {
 					// vilain copié collé
 					if (cache.headings.length === i + 1) {
@@ -1292,29 +1295,29 @@ export default class MyPlugin extends Plugin {
 		}
 
 		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
-		for (const id of Object.keys(graph)) {
-			for (const node of graph[id]["in"]) {
-				if (graph[node] === undefined) {
-					graph[node] = {
-						in: [],
-						out: [id],
-					};
-				} else if (!graph[node]["out"].contains(id)) {
-					graph[node]["out"].push(id);
-				}
-			}
+		// for (const id of Object.keys(graph)) {
+		// 	for (const node of graph[id]["in"]) {
+		// 		if (graph[node] === undefined) {
+		// 			graph[node] = {
+		// 				in: [],
+		// 				out: [id],
+		// 			};
+		// 		} else if (!graph[node]["out"].contains(id)) {
+		// 			graph[node]["out"].push(id);
+		// 		}
+		// 	}
 
-			for (const node of graph[id]["out"]) {
-				if (graph[node] === undefined) {
-					graph[node] = {
-						in: [id],
-						out: [],
-					};
-				} else if (!graph[node]["in"].contains(id)) {
-					graph[node]["in"].push(id);
-				}
-			}
-		}
+		// 	for (const node of graph[id]["out"]) {
+		// 		if (graph[node] === undefined) {
+		// 			graph[node] = {
+		// 				in: [id],
+		// 				out: [],
+		// 			};
+		// 		} else if (!graph[node]["in"].contains(id)) {
+		// 			graph[node]["in"].push(id);
+		// 		}
+		// 	}
+		// }
 
 		return graph;
 	}
@@ -2368,8 +2371,7 @@ export default class MyPlugin extends Plugin {
 
 		const editorSuggest = (this.app.workspace as any).editorSuggest;
 		const suggests = editorSuggest?.suggests as
-			| NativeLinkSuggest[]
-			| undefined;
+			NativeLinkSuggest[] | undefined;
 		const nativeLinkSuggest = suggests?.find((suggest) => {
 			if (
 				typeof suggest?.suggestManager?.getFileSuggestions ===
@@ -2707,32 +2709,81 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "find-omega",
 			name: "Find Omega",
-			callback: () => {
+			callback: async () => {
 				const index = this.findByName("index");
 				if (index === undefined) {
 					new Notice(`Index was not found`);
 				}
 				const [fIndex, cacheIndex] = index;
 				const uuidIndex = fIndex.basename;
-
 				const graph = this.buildNotesGraph();
+				const visited = [];
+				const q = [uuidIndex];
 
-				const entryPoint = graph[uuidIndex];
+				while (q.length > 0) {
+					const nodeId = q.pop();
 
-				Assert.True(
-					entryPoint !== undefined,
-					"EntryPoint should be in graph at this point",
-				);
+					if (visited.contains(nodeId)) {
+						continue;
+					}
+
+					for (const node of graph[nodeId].out) {
+						q.push(node);
+					}
+
+					for (const node of graph[nodeId].in) {
+						q.push(node);
+					}
+
+					visited.push(nodeId);
+				}
+
+				const notes = [];
+				const omegas = [];
+				for (const f of this.app.vault.getFiles()) {
+					if (f.extension != "md") {
+						continue;
+					}
+
+					if (f.parent.name != "Notes") {
+						continue;
+					}
+
+					notes.push(f);
+					const uuid = f.basename;
+					const cache = this.getFileCacheFromUUID(uuid);
+					if (cache === undefined) {
+						console.warn(`Cache not available for ${uuid}`);
+						continue;
+					}
+
+					const name = this.getResourceName(cache);
+					// ignoring logs at this point
+					// if (Helper.isDate(name)) {
+					// 	continue;
+					// }
+
+					if (!visited.contains(f.basename)) {
+						if (!omegas.contains(f.basename)) {
+							omegas.push(f.basename);
+						}
+					}
+				}
 
 				const result = [];
-				for (const uuid of entryPoint.out) {
+				for (const uuid of omegas) {
 					result.push(`[[${uuid}]]`);
 				}
 
-				return this.app.vault.create(
-					`${uuidv4()}.md`,
+				const reportUuid = uuidv4();
+				await this.app.vault.create(
+					`${reportUuid}.md`,
 					result.join("\n"),
 				);
+				this.openViewInNewTabIfNotOpened(`${reportUuid}.md`);
+
+				console.log(graph["ffd5cfe7-c6e9-4192-9c92-c832472c5141"]);
+				console.log(graph["039989bf-635a-455e-9266-bd4accf4f4e8"]);
 
 				// console.log(Object.keys(graph).length);
 			},
