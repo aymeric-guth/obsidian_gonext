@@ -19,7 +19,7 @@ import {
 	Notice,
 	setIcon,
 } from "obsidian";
-import { v4 as uuidv4, v1 as uuidv1 } from "uuid";
+import { v4 as uuidv4 } from "uuid";
 const Astronomy = require("astronomy-engine");
 
 const {
@@ -343,17 +343,6 @@ function getMarkdownHeadings(markdown: string): MarkdownHeading[] {
 	return headings;
 }
 
-function appendTopicHeading(markdown: string, topic: string): string {
-	const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
-	let separator = "";
-
-	if (markdown.length > 0 && !markdown.endsWith(newline + newline)) {
-		separator = markdown.endsWith(newline) ? newline : newline + newline;
-	}
-
-	return `${markdown}${separator}### ${topic}${newline}`;
-}
-
 function getMarkdownSections(
 	markdown: string,
 	level: number,
@@ -658,8 +647,8 @@ class GepetoTopicsModal extends Modal {
 			const heading = headings.item(index);
 			const renderedTopic = normalizeHeadingText(
 				heading.getAttribute("data-heading") ??
-				heading.textContent ??
-				"",
+					heading.textContent ??
+					"",
 			);
 			if (renderedTopic === topic) {
 				heading.scrollIntoView({ block: "start" });
@@ -671,9 +660,9 @@ class GepetoTopicsModal extends Modal {
 	private startScreen(
 		back:
 			| {
-				label: string;
-				onClick: () => void;
-			}
+					label: string;
+					onClick: () => void;
+			  }
 			| undefined = undefined,
 	): {
 		body: HTMLElement;
@@ -735,8 +724,9 @@ class GepetoTopicsModal extends Modal {
 			});
 			button.createSpan({
 				cls: "gonext-gepeto-topic-count",
-				text: `${topic.logs.length} ${topic.logs.length === 1 ? "log" : "logs"
-					}`,
+				text: `${topic.logs.length} ${
+					topic.logs.length === 1 ? "log" : "logs"
+				}`,
 			});
 			button.addEventListener("click", () => this.showTopic(topic));
 		}
@@ -977,7 +967,7 @@ export default class MyPlugin extends Plugin {
 		return this.vaultContentDict[_id];
 	}
 
-	processLinks = function(cache, f, graph, tPos, direction, uuid) {
+	processLinks = function (cache, f, graph, tPos, direction, uuid) {
 		for (const link of cache.links) {
 			// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
 			// 	console.log(
@@ -1234,7 +1224,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			let i = 0;
-			for (const [fRev, cacheRev] of revisions) {
+			for (const [fRev, _] of revisions) {
 				const uuid = fRev.basename;
 				if (visited.contains(uuid)) {
 					continue;
@@ -1254,7 +1244,7 @@ export default class MyPlugin extends Plugin {
 		return graph;
 	}
 
-	findClosestResource(file: TFile, next: boolean = false) {
+	findClosestResource(file: TFile, next = false) {
 		// @ts-ignore
 		const uuid = file.basename;
 		const parent = file.parent.name;
@@ -1269,7 +1259,7 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		let name = this.getResourceName(cache);
+		const name = this.getResourceName(cache);
 		if (name === undefined) {
 			new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
 			return;
@@ -1332,7 +1322,7 @@ export default class MyPlugin extends Plugin {
 
 			let currentPos = 0;
 			// locate current position
-			for (const [fRev, cacheRev] of revisions) {
+			for (const [fRev, _] of revisions) {
 				if (uuid === fRev.basename) {
 					break;
 				}
@@ -1346,7 +1336,7 @@ export default class MyPlugin extends Plugin {
 
 			Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
 
-			const [fTarget, cacheTarget] = revisions[currentPos + 1];
+			const [fTarget, _] = revisions[currentPos + 1];
 			_closestUuid = fTarget.basename;
 		}
 
@@ -1385,7 +1375,7 @@ export default class MyPlugin extends Plugin {
 		return file;
 	}
 
-	findRevisions(name: string, reverse: boolean = true): Any {
+	findRevisions(name: string, reverse = true): Any {
 		const candidates = [];
 
 		for (const f of this.app.vault.getFiles()) {
@@ -1454,7 +1444,7 @@ export default class MyPlugin extends Plugin {
 	findAllLogs(
 		year: string = undefined,
 		month: string = undefined,
-		reverse: boolean = false,
+		reverse = false,
 	): Any {
 		const candidates = [];
 
@@ -2131,7 +2121,19 @@ export default class MyPlugin extends Plugin {
 				}
 
 				created = true;
-				return appendTopicHeading(content, normalizedTopic);
+				const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
+				let separator = "";
+
+				if (
+					markdown.length > 0 &&
+					!markdown.endsWith(newline + newline)
+				) {
+					separator = markdown.endsWith(newline)
+						? newline
+						: newline + newline;
+				}
+
+				return `${markdown}${separator}### ${topic}${newline}`;
 			});
 		}
 
@@ -2295,7 +2297,7 @@ export default class MyPlugin extends Plugin {
 
 		const originalGetSuggestions = nativeLinkSuggest.getSuggestions;
 		const plugin = this;
-		const patchedGetSuggestions = function(...args: any[]) {
+		const patchedGetSuggestions = function (...args: any[]) {
 			const result = originalGetSuggestions.apply(this, args);
 			const sort = (suggestions: NativeLinkSuggestion[] | null) =>
 				Array.isArray(suggestions)
@@ -2324,8 +2326,8 @@ export default class MyPlugin extends Plugin {
 		const aliases =
 			previousManagedAlias !== undefined
 				? existingAliases.filter(
-					(alias) => alias !== previousManagedAlias,
-				)
+						(alias) => alias !== previousManagedAlias,
+					)
 				: [...existingAliases];
 		const desiredAliasIsManual =
 			desiredAlias !== undefined && aliases.includes(desiredAlias);
@@ -2478,7 +2480,7 @@ export default class MyPlugin extends Plugin {
 			if (
 				matches.length === 1 &&
 				this.settings.managedHeadingAliases[matches[0].path] ===
-				undefined
+					undefined
 			) {
 				this.settings.managedHeadingAliases[matches[0].path] =
 					this.settings.managedHeadingAliases[path];
@@ -2820,7 +2822,8 @@ export default class MyPlugin extends Plugin {
 					const nextLineIsBlank =
 						editor.getLine(headingLine + 1).trim() === "";
 					editor.replaceRange(
-						`${newline}${calendar}${newline}${nextLineIsBlank ? "" : newline
+						`${newline}${calendar}${newline}${
+							nextLineIsBlank ? "" : newline
 						}`,
 						{ line: headingLine + 1, ch: 0 },
 					);
