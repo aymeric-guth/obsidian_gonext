@@ -1047,6 +1047,7 @@ export default class MyPlugin extends Plugin {
 
 	buildNotesGraph() {
 		const graph = {};
+		const revisionsTree = {};
 		const candidates = [];
 
 		for (const f of this.app.vault.getFiles()) {
@@ -1076,9 +1077,17 @@ export default class MyPlugin extends Plugin {
 				continue;
 			}
 
-			const headline = this.getResourceName(cache);
-			if (Helper.isDate(headline)) {
+			const name = this.getResourceName(cache);
+			if (Helper.isDate(name)) {
 				continue;
+			}
+
+			if (!name.endsWith(".")) {
+				if (revisionsTree[name] === undefined) {
+					revisionsTree[name] = [[f, cache]];
+				} else {
+					revisionsTree[name].push([f, cache]);
+				}
 			}
 
 			for (const heading of cache.headings) {
@@ -1189,39 +1198,32 @@ export default class MyPlugin extends Plugin {
 		}
 
 		const visited = [];
-		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
-		for (const id of Object.keys(graph)) {
-			for (const node of graph[id]["in"]) {
-				if (!graph[node]["out"].contains(id)) {
-					graph[node]["out"].push(id);
+		for (const name of Object.keys(revisionsTree)) {
+			const revisions = revisionsTree[name];
+			if (revisions.length <= 1) {
+				continue;
+			}
+
+			revisions.sort((a, b) => {
+				const [fA, cacheA] = a;
+				const [fB, cacheB] = b;
+				const dtARaw = cacheA?.frontmatter?.created_at;
+				const dtBRaw = cacheB?.frontmatter?.created_at;
+
+				if (dtARaw === undefined) {
+					console.warn(`Invalid frontmatter for ${fA.basename}`);
+					return -1;
+				} else if (dtBRaw === undefined) {
+					console.warn(`Invalid frontmatter for ${fB.basename}`);
+					return 1;
 				}
-			}
 
-			for (const node of graph[id]["out"]) {
-				if (!graph[node]["in"].contains(id)) {
-					graph[node]["in"].push(id);
-				}
-			}
+				const dtA = new Date(dtARaw);
+				const dtB = new Date(dtBRaw);
 
-			if (visited.contains(id)) {
-				continue;
-			}
-
-			visited.push(id);
-			const cache = this.getFileCacheFromUUID(id);
-			if (cache === undefined) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (headline === undefined) {
-				continue;
-			}
-
-			const revisions = this.findRevisions(headline);
-			if (revisions === undefined || revisions.length === 0) {
-				continue;
-			}
+				// newest revision first
+				return dtB.getTime() - dtA.getTime();
+			});
 
 			let i = 0;
 			for (const [fRev, _] of revisions) {
@@ -1238,6 +1240,21 @@ export default class MyPlugin extends Plugin {
 					);
 				}
 				i++;
+			}
+		}
+
+		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
+		for (const id of Object.keys(graph)) {
+			for (const node of graph[id]["in"]) {
+				if (!graph[node]["out"].contains(id)) {
+					graph[node]["out"].push(id);
+				}
+			}
+
+			for (const node of graph[id]["out"]) {
+				if (!graph[node]["in"].contains(id)) {
+					graph[node]["in"].push(id);
+				}
 			}
 		}
 
@@ -2616,7 +2633,7 @@ export default class MyPlugin extends Plugin {
 				if (index === undefined) {
 					new Notice(`Index was not found`);
 				}
-				const [fIndex, cacheIndex] = index;
+				const [fIndex, _] = index;
 				const uuidIndex = fIndex.basename;
 				const graph = this.buildNotesGraph();
 				const visited = [];
@@ -2674,8 +2691,28 @@ export default class MyPlugin extends Plugin {
 
 				const result = [];
 				for (const uuid of omegas) {
-					result.push(`[[${uuid}]]`);
+					const cache = this.getFileCacheFromUUID(uuid);
+					if (cache !== undefined) {
+						const name = this.getResourceName(cache);
+						result.push(`[[${uuid}#${name}|${name}]]`);
+					} else {
+						result.push(`[[${uuid}|${uuid}]]`);
+					}
 				}
+
+				result.sort((a, b) => {
+					const nameA = a.split("|");
+					const nameB = b.split("|");
+					const arr = [nameA[1], nameB[1]];
+					console.log(arr);
+					arr.sort();
+					console.log(arr);
+					if (arr[0] === nameA[1]) {
+						return -1;
+					} else {
+						return 1;
+					}
+				});
 
 				const reportUuid = uuidv4();
 				await this.app.vault.create(
@@ -2683,11 +2720,6 @@ export default class MyPlugin extends Plugin {
 					result.join("\n"),
 				);
 				this.openViewInNewTabIfNotOpened(`${reportUuid}.md`);
-
-				console.log(graph["ffd5cfe7-c6e9-4192-9c92-c832472c5141"]);
-				console.log(graph["039989bf-635a-455e-9266-bd4accf4f4e8"]);
-
-				// console.log(Object.keys(graph).length);
 			},
 		});
 
