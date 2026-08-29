@@ -2,7 +2,6 @@
 import {
 	App,
 	Component,
-	Editor,
 	FuzzyMatch,
 	FuzzySuggestModal,
 	Plugin,
@@ -48,11 +47,6 @@ interface DatedNote {
 	cache: CachedMetadata;
 }
 
-interface Note {
-	file: TFile;
-	cache: CachedMetadata;
-}
-
 interface GepetoLogEntry {
 	headline: string;
 	file: TFile;
@@ -61,23 +55,6 @@ interface GepetoLogEntry {
 interface GepetoTopic {
 	topic: string;
 	logs: GepetoLogEntry[];
-}
-
-const NAMED_LINK_TYPES = [
-	"asset",
-	"source",
-	"push",
-	"pull",
-	"resource",
-] as const;
-
-type NamedLinkType = (typeof NAMED_LINK_TYPES)[number];
-
-interface WikiLinkMatch {
-	text: string;
-	line: number;
-	from: number;
-	to: number;
 }
 
 interface MarkdownHeading {
@@ -495,65 +472,6 @@ function appendLogsSection(markdown: string, links: string[]): string {
 		separator = markdown.endsWith(newline) ? newline : newline + newline;
 	}
 	return `${markdown}${separator}## logs${newline}${links.join(newline)}${newline}`;
-}
-
-function findFirstWikiLink(
-	line: string,
-	lineNumber: number,
-): WikiLinkMatch | null {
-	const match = /!?\[\[[^\]\r\n]+\]\]/.exec(line);
-	if (match === null) {
-		return null;
-	}
-
-	return {
-		text: match[0],
-		line: lineNumber,
-		from: match.index,
-		to: match.index + match[0].length,
-	};
-}
-
-class NamedLinkSuggestModal extends FuzzySuggestModal<NamedLinkType> {
-	constructor(
-		app: App,
-		private editor: Editor,
-		private link: WikiLinkMatch,
-	) {
-		super(app);
-		this.setPlaceholder("Select a link name...");
-		this.emptyStateText = "No matching link name";
-		this.setInstructions([
-			{ command: "↑↓", purpose: "navigate" },
-			{ command: "↵", purpose: "select" },
-			{ command: "esc", purpose: "dismiss" },
-		]);
-	}
-
-	getItems(): NamedLinkType[] {
-		return [...NAMED_LINK_TYPES];
-	}
-
-	getItemText(item: NamedLinkType): string {
-		return item;
-	}
-
-	onChooseItem(item: NamedLinkType): void {
-		const from = { line: this.link.line, ch: this.link.from };
-		const to = { line: this.link.line, ch: this.link.to };
-		if (this.editor.getRange(from, to) !== this.link.text) {
-			new Notice("The wikilink changed before it could be named");
-			return;
-		}
-
-		const replacement = `[${item}::${this.link.text}]`;
-		this.editor.replaceRange(replacement, from, to);
-		this.editor.setCursor({
-			line: this.link.line,
-			ch: this.link.from + replacement.length,
-		});
-		this.editor.focus();
-	}
 }
 
 interface NativeLinkSuggestion {
@@ -1059,6 +977,48 @@ export default class MyPlugin extends Plugin {
 		return this.vaultContentDict[_id];
 	}
 
+	processLinks = function(cache, f, graph, tPos, direction, uuid) {
+		for (const link of cache.links) {
+			// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
+			// 	console.log(
+			// 		`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
+			// 	);
+			// }
+			Assert.True(cache !== undefined, "cache is undefined");
+			Assert.True(f !== undefined, "f is undefined");
+			Assert.True(graph !== undefined, "graph is undefined");
+			Assert.True(tPos !== undefined, "tPos is undefined");
+			Assert.True(direction !== undefined, "direction is undefined");
+
+			if (
+				link.position.start.offset > tPos.start &&
+				link.position.end.offset <= tPos.end
+			) {
+				const linktext = parseLinktext(link.link);
+				const file = this.app.metadataCache.getFirstLinkpathDest(
+					linktext.path,
+					f.path,
+				);
+				// les fichiers non markdown sont ignorés
+				if (!(file instanceof TFile) || file.extension !== "md") {
+					continue;
+				}
+				// Verbatims/ et Actions/ sont ignorés
+				if (file.path.split("/")[0] != "Notes") {
+					continue;
+				}
+
+				if (file.basename === uuid) {
+					continue;
+				}
+
+				if (!graph[uuid][direction].contains(file.basename)) {
+					graph[uuid][direction].push(file.basename);
+				}
+			}
+		}
+	};
+
 	getFileCacheFromUUID(_id: string): CachedMetadata {
 		const f = this.vaultContentDict[_id];
 		if (f === undefined) {
@@ -1112,6 +1072,14 @@ export default class MyPlugin extends Plugin {
 			if (cache === null || cache === undefined) {
 				console.warn(`Note metadata is not ready: ${f} `);
 				continue;
+			}
+
+			const uuid = f.basename;
+			if (graph[uuid] === undefined) {
+				graph[uuid] = {
+					in: [],
+					out: [],
+				};
 			}
 
 			if (cache.headings.length < 1) {
@@ -1221,506 +1189,410 @@ export default class MyPlugin extends Plugin {
 				continue;
 			}
 
-			if (graph[uuid] === undefined) {
-				graph[uuid] = {
-					in: [],
-					out: [],
-				};
+			if (inPos !== undefined) {
+				this.processLinks(cache, f, graph, inPos, "in", uuid);
 			}
 
-			const processLinks = function(cache, f, graph, tPos, direction) {
-				for (const link of cache.links) {
-					// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
-					// 	console.log(
-					// 		`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
-					// 	);
-					// }
-					Assert.True(cache !== undefined, "cache is undefined");
-					Assert.True(f !== undefined, "f is undefined");
-					Assert.True(graph !== undefined, "graph is undefined");
-					Assert.True(tPos !== undefined, "tPos is undefined");
-					Assert.True(direction !== undefined, "direction is undefined");
-
-					if (
-						link.position.start.offset > tPos.start &&
-						link.position.end.offset <= tPos.end
-					) {
-						const linktext = parseLinktext(link.link);
-						const file =
-							this.app.metadataCache.getFirstLinkpathDest(
-								linktext.path,
-								f.path,
-							);
-						// les fichiers non markdown sont ignorés
-						if (
-							!(file instanceof TFile) ||
-							file.extension !== "md"
-						) {
-							continue;
-						}
-						// Verbatims/ et Actions/ sont ignorés
-						if (file.path.split("/")[0] != "Notes") {
-							continue;
-						}
-
-						if (file.basename === uuid) {
-							continue;
-						}
-
-						if (!graph[uuid][direction].contains(file.basename)) {
-							graph[uuid][direction].push(file.basename);
-						}
-					}
-				}
-
-				processLinks(cache, f, graph, outPos, "out");
-				processLinks(cache, f, graph, inPos, "in");
-
-				// if (outPos !== undefined) {
-				// 	for (const link of cache.links) {
-				// 		// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
-				// 		// 	console.log(
-				// 		// 		`\nlink.original: ${link.original}\noutPos.start: ${outPos.start}\noutPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
-				// 		// 	);
-				// 		// }
-
-				// 		if (
-				// 			link.position.start.offset > outPos.start &&
-				// 			link.position.end.offset <= outPos.end
-				// 		) {
-				// 			const linktext = parseLinktext(link.link);
-				// 			const file =
-				// 				this.app.metadataCache.getFirstLinkpathDest(
-				// 					linktext.path,
-				// 					f.path,
-				// 				);
-				// 			// les fichiers non markdown sont ignorés
-				// 			if (
-				// 				!(file instanceof TFile) ||
-				// 				file.extension !== "md"
-				// 			) {
-				// 				continue;
-				// 			}
-				// 			// Verbatims/ et Actions/ sont ignorés
-				// 			if (file.path.split("/")[0] != "Notes") {
-				// 				continue;
-				// 			}
-
-				// 			if (file.basename === uuid) {
-				// 				continue;
-				// 			}
-
-				// 			if (!graph[uuid]["out"].contains(file.basename)) {
-				// 				graph[uuid]["out"].push(file.basename);
-				// 			}
-				// 		}
-				// 	}
-				// }
-
-				// if (inPos !== undefined) {
-				// 	for (const link of cache.links) {
-				// 		// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
-				// 		// 	console.log(
-				// 		// 		`\nlink.original: ${link.original}\ninPos.start: ${outPos.start}\ninPos.end: ${outPos.end}\nlink.position.start ${link.position.start.offset}\nlink.position.end: ${link.position.end.offset}\n\n`,
-				// 		// 	);
-				// 		// }
-				// 		if (
-				// 			link.position.start.offset > inPos.start &&
-				// 			link.position.end.offset <= inPos.end
-				// 		) {
-				// 			const linktext = parseLinktext(link.link);
-				// 			const file =
-				// 				this.app.metadataCache.getFirstLinkpathDest(
-				// 					linktext.path,
-				// 					f.path,
-				// 				);
-				// 			// les fichiers non markdown sont ignorés
-				// 			if (
-				// 				!(file instanceof TFile) ||
-				// 				file.extension !== "md"
-				// 			) {
-				// 				continue;
-				// 			}
-				// 			// Verbatims/ et Actions/ sont ignorés
-				// 			if (file.path.split("/")[0] != "Notes") {
-				// 				continue;
-				// 			}
-
-				// 			if (file.basename === uuid) {
-				// 				continue;
-				// 			}
-
-				// 			if (!graph[uuid]["in"].contains(file.basename)) {
-				// 				graph[uuid]["in"].push(file.basename);
-				// 			}
-				// 		}
-				// 	}
-				// }
+			if (outPos !== undefined) {
+				this.processLinks(cache, f, graph, outPos, "out", uuid);
 			}
-
-			// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
-			for (const id of Object.keys(graph)) {
-				for (const node of graph[id]["in"]) {
-					if (graph[node] === undefined) {
-						graph[node] = {
-							in: [],
-							out: [],
-						};
-					}
-				}
-
-				for (const node of graph[id]["out"]) {
-					if (graph[node] === undefined) {
-						graph[node] = {
-							in: [],
-							out: [],
-						};
-					}
-				}
-			}
-
-			return graph;
 		}
 
-		findClosestResource(file: TFile, next: boolean = false) {
-			// @ts-ignore
-			const uuid = file.basename;
-			const parent = file.parent.name;
-			const cache = this.getFileCacheFromUUID(uuid);
+		const visited = [];
+		// un 2e passage pour croiser les inLink -> outlink et outlink -> inlink?
+		for (const id of Object.keys(graph)) {
+			for (const node of graph[id]["in"]) {
+				if (!graph[node]["out"].contains(id)) {
+					graph[node]["out"].push(id);
+				}
+			}
+
+			for (const node of graph[id]["out"]) {
+				if (!graph[node]["in"].contains(id)) {
+					graph[node]["in"].push(id);
+				}
+			}
+
+			if (visited.contains(id)) {
+				continue;
+			}
+
+			visited.push(id);
+			const cache = this.getFileCacheFromUUID(id);
 			if (cache === undefined) {
-				console.warn(`Possible invalid frontmatter for: ${uuid}`);
-				return;
+				continue;
 			}
 
-			if (parent !== Paths.Actions && parent !== Paths.Notes) {
-				new Notice(`Unsuported type: ${parent}`);
-				return;
+			const headline = this.getResourceName(cache);
+			if (headline === undefined) {
+				continue;
 			}
 
-			let name = this.getResourceName(cache);
-			if (name === undefined) {
-				new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
-				return;
+			const revisions = this.findRevisions(headline);
+			if (revisions === undefined || revisions.length === 0) {
+				continue;
 			}
 
-			let _closestUuid = undefined;
-
-			if (Helper.isDate(name)) {
-				const dtIn = new Date(name);
-				let dtOut = undefined;
-
-				if (next) {
-					dtOut = new Date(dtIn.getTime() + 24 * 60 * 60 * 1000);
+			let i = 0;
+			for (const [fRev, cacheRev] of revisions) {
+				const uuid = fRev.basename;
+				if (visited.contains(uuid)) {
+					continue;
 				} else {
-					dtOut = new Date(dtIn.getTime() - 24 * 60 * 60 * 1000);
+					visited.push(uuid);
 				}
 
-				let fLog = undefined;
-				let cacheLog = undefined;
-				if (parent === Paths.Actions) {
-					[fLog, cacheLog] = this.findPlanningEntryByDate(
-						dtOut.toISOString().substring(0, 10),
-					);
-				} else {
-					[fLog, cacheLog] = this.findLogEntryByDate(
-						dtOut.toISOString().substring(0, 10),
+				if (i < revisions.length - 1) {
+					graph[revisions[i][0].basename]["in"].push(
+						revisions[i + 1][0].basename,
 					);
 				}
+				i++;
+			}
+		}
 
-				if (fLog === undefined || cacheLog === undefined) {
-					console.warn(
-						`There was a problem with date: ${name}, next day: ${dtOut.toISOString().substring(0, 10)}`,
-					);
-					return;
-				}
-				_closestUuid = fLog.basename;
+		return graph;
+	}
+
+	findClosestResource(file: TFile, next: boolean = false) {
+		// @ts-ignore
+		const uuid = file.basename;
+		const parent = file.parent.name;
+		const cache = this.getFileCacheFromUUID(uuid);
+		if (cache === undefined) {
+			console.warn(`Possible invalid frontmatter for: ${uuid}`);
+			return;
+		}
+
+		if (parent !== Paths.Actions && parent !== Paths.Notes) {
+			new Notice(`Unsuported type: ${parent}`);
+			return;
+		}
+
+		let name = this.getResourceName(cache);
+		if (name === undefined) {
+			new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
+			return;
+		}
+
+		let _closestUuid = undefined;
+
+		if (Helper.isDate(name)) {
+			const dtIn = new Date(name);
+			let dtOut = undefined;
+
+			if (next) {
+				dtOut = new Date(dtIn.getTime() + 24 * 60 * 60 * 1000);
 			} else {
-				if (parent === Paths.Actions) {
-					new Notice(
-						`Revision is not supported for missions and operations`,
-					);
-					return;
-				}
+				dtOut = new Date(dtIn.getTime() - 24 * 60 * 60 * 1000);
+			}
 
-				let revisions = undefined;
-				if (next) {
-					revisions = this.findRevisions(name, false);
-				} else {
-					revisions = this.findRevisions(name, true);
-				}
-				Assert.True(
-					revisions !== undefined,
-					`Unexpected error, no revision found for ${name}, this should not have happened`,
+			let fLog = undefined;
+			let cacheLog = undefined;
+			if (parent === Paths.Actions) {
+				[fLog, cacheLog] = this.findPlanningEntryByDate(
+					dtOut.toISOString().substring(0, 10),
 				);
-
-				if (revisions.length === 1) {
-					new Notice(`No previous revision found for: ${name}`);
-					return;
-				}
-
-				let currentPos = 0;
-				// locate current position
-				for (const [fRev, cacheRev] of revisions) {
-					if (uuid === fRev.basename) {
-						break;
-					}
-					currentPos++;
-				}
-
-				if (currentPos === revisions.length - 1) {
-					new Notice(`Already at last Revision`);
-					return;
-				}
-
-				Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
-
-				const [fTarget, cacheTarget] = revisions[currentPos + 1];
-				_closestUuid = fTarget.basename;
+			} else {
+				[fLog, cacheLog] = this.findLogEntryByDate(
+					dtOut.toISOString().substring(0, 10),
+				);
 			}
 
-			return _closestUuid;
-		}
-
-		findByName(name: string, path: string) {
-			if (path !== undefined) {
-				console.log("findByName is not implemented for Actions");
+			if (fLog === undefined || cacheLog === undefined) {
+				console.warn(
+					`There was a problem with date: ${name}, next day: ${dtOut.toISOString().substring(0, 10)}`,
+				);
+				return;
+			}
+			_closestUuid = fLog.basename;
+		} else {
+			if (parent === Paths.Actions) {
+				new Notice(
+					`Revision is not supported for missions and operations`,
+				);
 				return;
 			}
 
-			const revisions = this.findRevisions(name, true);
-			if (revisions === undefined) {
-				return;
+			let revisions = undefined;
+			if (next) {
+				revisions = this.findRevisions(name, false);
+			} else {
+				revisions = this.findRevisions(name, true);
 			}
-
 			Assert.True(
-				revisions.length > 0,
-				"revisions should contain at least 1 element at this point",
+				revisions !== undefined,
+				`Unexpected error, no revision found for ${name}, this should not have happened`,
 			);
 
-			return revisions[0];
-		}
-
-		resolveIndexNode(entry: IndexLinkEntry): TFile | null {
-			const linktext = parseLinktext(entry.target);
-			const file = this.app.metadataCache.getFirstLinkpathDest(
-				linktext.path,
-				INDEX_NOTE_PATH,
-			);
-			if (!(file instanceof TFile) || file.extension !== "md") {
-				new Notice(`Index node not found: ${entry.alias}`);
-				return null;
-			}
-			return file;
-		}
-
-		findRevisions(name: string, reverse: boolean = true): Any {
-			const candidates = [];
-
-			for (const f of this.app.vault.getFiles()) {
-				if (f.extension != "md") {
-					continue;
-				}
-
-				if (f.path.split("/")[0] != "Notes") {
-					continue;
-				}
-
-				const cache = this.app.metadataCache.getFileCache(f);
-				if (cache === null || cache === undefined) {
-					console.warn(`Note metadata is not ready: ${f} `);
-					continue;
-				}
-
-				if (cache.headings.length < 1) {
-					continue;
-				}
-
-				const headline = this.getResourceName(cache);
-				if (Helper.isDate(headline)) {
-					continue;
-				}
-
-				if (headline !== name) {
-					continue;
-				}
-
-				candidates.push([f, cache]);
-			}
-
-			if (candidates.length === 0) {
-				new Notice(`Could not find a "template planning"`);
+			if (revisions.length === 1) {
+				new Notice(`No previous revision found for: ${name}`);
 				return;
 			}
 
-			candidates.sort((a, b) => {
-				const [fA, cacheA] = a;
-				const [fB, cacheB] = b;
-				const dtARaw = cacheA?.frontmatter?.created_at;
-				const dtBRaw = cacheB?.frontmatter?.created_at;
-
-				if (dtARaw === undefined) {
-					console.warn(`Invalid frontmatter for ${fA.basename}`);
-					return -1;
-				} else if (dtBRaw === undefined) {
-					console.warn(`Invalid frontmatter for ${fB.basename}`);
-					return 1;
+			let currentPos = 0;
+			// locate current position
+			for (const [fRev, cacheRev] of revisions) {
+				if (uuid === fRev.basename) {
+					break;
 				}
-
-				const dtA = new Date(dtARaw);
-				const dtB = new Date(dtBRaw);
-
-				if (reverse) {
-					return dtB.getTime() - dtA.getTime();
-				} else {
-					return dtA.getTime() - dtB.getTime();
-				}
-			});
-
-			return candidates;
-		}
-
-		findAllLogs(
-			year: string = undefined,
-			month: string = undefined,
-			reverse: boolean = false,
-		): Any {
-			const candidates = [];
-
-			for (const f of this.app.vault.getFiles()) {
-				if (f.extension != "md") {
-					continue;
-				}
-
-				if (f.path.split("/")[0] != "Notes") {
-					continue;
-				}
-
-				const cache = this.app.metadataCache.getFileCache(f);
-				if (cache === null || cache === undefined) {
-					console.warn(`Note metadata is not ready: ${f} `);
-					continue;
-				}
-
-				if (cache.headings.length < 1) {
-					continue;
-				}
-
-				const headline = this.getResourceName(cache);
-				if (!Helper.isDate(headline)) {
-					continue;
-				}
-
-				if (year !== undefined && headline.substring(0, 4) !== year) {
-					continue;
-				}
-
-				if (month !== undefined && headline.substring(5, 7) !== month) {
-					continue;
-				}
-
-				candidates.push([f.basename, headline, f, cache]);
+				currentPos++;
 			}
 
-			if (candidates.length === 0) {
+			if (currentPos === revisions.length - 1) {
+				new Notice(`Already at last Revision`);
 				return;
 			}
 
-			candidates.sort((a, b) => {
-				const [uuidA, headlineA, fA, cacheA] = a;
-				const [uuidB, headlineB, fB, cacheB] = b;
+			Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
 
-				let dtA = undefined;
-				let dtB = undefined;
-
-				try {
-					dtA = new Date(headlineA);
-				} catch {
-					console.warn(`Invalid date ${fA.basename}`);
-					return -1;
-				}
-
-				try {
-					dtB = new Date(headlineB);
-				} catch {
-					console.warn(`Invalid date ${fB.basename}`);
-					return -1;
-				}
-
-				if (reverse) {
-					return dtB.getTime() - dtA.getTime();
-				} else {
-					return dtA.getTime() - dtB.getTime();
-				}
-			});
-
-			return candidates;
+			const [fTarget, cacheTarget] = revisions[currentPos + 1];
+			_closestUuid = fTarget.basename;
 		}
 
-		findLastRevisionOf(name: string) {
-			return this.findRevisions(name, true);
+		return _closestUuid;
+	}
+
+	findByName(name: string, path: string) {
+		if (path !== undefined) {
+			console.log("findByName is not implemented for Actions");
+			return;
 		}
 
-		findResourceByDate(date: string, path: string) {
-			for (const f of this.app.vault.getFiles()) {
-				if (f.extension != "md") {
-					continue;
-				}
+		const revisions = this.findRevisions(name, true);
+		if (revisions === undefined) {
+			return;
+		}
 
-				if (f.path.split("/")[0] != path) {
-					continue;
-				}
+		Assert.True(
+			revisions.length > 0,
+			"revisions should contain at least 1 element at this point",
+		);
 
-				const cache = this.app.metadataCache.getFileCache(f);
-				if (cache === null || cache === undefined) {
-					console.warn(`Note metadata is not ready: ${f} `);
-					continue;
-				}
+		return revisions[0];
+	}
 
-				if (cache.headings.length < 1) {
-					continue;
-				}
+	resolveIndexNode(entry: IndexLinkEntry): TFile | null {
+		const linktext = parseLinktext(entry.target);
+		const file = this.app.metadataCache.getFirstLinkpathDest(
+			linktext.path,
+			INDEX_NOTE_PATH,
+		);
+		if (!(file instanceof TFile) || file.extension !== "md") {
+			new Notice(`Index node not found: ${entry.alias}`);
+			return null;
+		}
+		return file;
+	}
 
-				const headline = this.getResourceName(cache);
-				if (!Helper.isDate(headline)) {
-					continue;
-				}
+	findRevisions(name: string, reverse: boolean = true): Any {
+		const candidates = [];
 
-				if (headline === date) {
-					return [f, cache];
-				}
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
 			}
 
-			return [undefined, undefined];
-		}
-
-		findLogEntryByDate(date: string) {
-			return this.findResourceByDate(date, "Notes");
-		}
-
-		findPlanningEntryByDate(date: string) {
-			return this.findResourceByDate(date, "Actions");
-		}
-
-		isExcludedIndexNode(entry: IndexLinkEntry): boolean {
-			const linktext = parseLinktext(entry.target);
-			const file = this.app.metadataCache.getFirstLinkpathDest(
-				linktext.path,
-				INDEX_NOTE_PATH,
-			);
-			if (file instanceof TFile) {
-				return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(file.basename);
+			if (f.path.split("/")[0] != "Notes") {
+				continue;
 			}
 
-			const filename = linktext.path.split("/").pop() ?? "";
-			const basename = filename.replace(/\.md$/i, "");
-			return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (headline !== name) {
+				continue;
+			}
+
+			candidates.push([f, cache]);
 		}
 
-	async insertIndexTemplate(templateFile: TFile): Promise < void> {
-			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-			const actionFile = view?.file;
-			if(
-				view === null ||
+		if (candidates.length === 0) {
+			// new Notice(`Could not find a "template planning"`);
+			return;
+		}
+
+		candidates.sort((a, b) => {
+			const [fA, cacheA] = a;
+			const [fB, cacheB] = b;
+			const dtARaw = cacheA?.frontmatter?.created_at;
+			const dtBRaw = cacheB?.frontmatter?.created_at;
+
+			if (dtARaw === undefined) {
+				console.warn(`Invalid frontmatter for ${fA.basename}`);
+				return -1;
+			} else if (dtBRaw === undefined) {
+				console.warn(`Invalid frontmatter for ${fB.basename}`);
+				return 1;
+			}
+
+			const dtA = new Date(dtARaw);
+			const dtB = new Date(dtBRaw);
+
+			if (reverse) {
+				return dtB.getTime() - dtA.getTime();
+			} else {
+				return dtA.getTime() - dtB.getTime();
+			}
+		});
+
+		return candidates;
+	}
+
+	findAllLogs(
+		year: string = undefined,
+		month: string = undefined,
+		reverse: boolean = false,
+	): Any {
+		const candidates = [];
+
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != "Notes") {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (!Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (year !== undefined && headline.substring(0, 4) !== year) {
+				continue;
+			}
+
+			if (month !== undefined && headline.substring(5, 7) !== month) {
+				continue;
+			}
+
+			candidates.push([f.basename, headline, f, cache]);
+		}
+
+		if (candidates.length === 0) {
+			return;
+		}
+
+		candidates.sort((a, b) => {
+			const [uuidA, headlineA, fA, cacheA] = a;
+			const [uuidB, headlineB, fB, cacheB] = b;
+
+			let dtA = undefined;
+			let dtB = undefined;
+
+			try {
+				dtA = new Date(headlineA);
+			} catch {
+				console.warn(`Invalid date ${fA.basename}`);
+				return -1;
+			}
+
+			try {
+				dtB = new Date(headlineB);
+			} catch {
+				console.warn(`Invalid date ${fB.basename}`);
+				return -1;
+			}
+
+			if (reverse) {
+				return dtB.getTime() - dtA.getTime();
+			} else {
+				return dtA.getTime() - dtB.getTime();
+			}
+		});
+
+		return candidates;
+	}
+
+	findLastRevisionOf(name: string) {
+		return this.findRevisions(name, true);
+	}
+
+	findResourceByDate(date: string, path: string) {
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			if (f.path.split("/")[0] != path) {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const headline = this.getResourceName(cache);
+			if (!Helper.isDate(headline)) {
+				continue;
+			}
+
+			if (headline === date) {
+				return [f, cache];
+			}
+		}
+
+		return [undefined, undefined];
+	}
+
+	findLogEntryByDate(date: string) {
+		return this.findResourceByDate(date, "Notes");
+	}
+
+	findPlanningEntryByDate(date: string) {
+		return this.findResourceByDate(date, "Actions");
+	}
+
+	isExcludedIndexNode(entry: IndexLinkEntry): boolean {
+		const linktext = parseLinktext(entry.target);
+		const file = this.app.metadataCache.getFirstLinkpathDest(
+			linktext.path,
+			INDEX_NOTE_PATH,
+		);
+		if (file instanceof TFile) {
+			return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(file.basename);
+		}
+
+		const filename = linktext.path.split("/").pop() ?? "";
+		const basename = filename.replace(/\.md$/i, "");
+		return LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS.has(basename);
+	}
+
+	async insertIndexTemplate(templateFile: TFile): Promise<void> {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const actionFile = view?.file;
+		if (
+			view === null ||
 			!(actionFile instanceof TFile) ||
 			actionFile.extension !== "md" ||
 			!actionFile.path.startsWith(`${Paths.Actions}/`)
@@ -2103,38 +1975,6 @@ export default class MyPlugin extends Plugin {
 			}
 			return left.topic > right.topic ? 1 : 0;
 		});
-	}
-
-	async generateTopicListing(startDate: string): Promise<TFile> {
-		const topics = this.getLogTopics(startDate);
-
-		const content = topics.map((topic) => `- ${topic}`).join("\n");
-		const output = content.length === 0 ? "" : `${content}\n`;
-		const outputPath = `${uuidv4()}.md`;
-		return this.app.vault.create(outputPath, output);
-	}
-
-	getLogTopics(startDate: string): string[] {
-		Assert.True(
-			Helper.isDate(startDate),
-			`Expected date format yyyy-mm-dd, got: ${startDate}`,
-		);
-
-		const topics = new Set<string>();
-		for (const { cache } of this.getDatedNotes(
-			(date) => date >= startDate,
-		)) {
-			for (const heading of cache.headings ?? []) {
-				const topic = heading.heading.trim();
-				if (heading.level === 3 && topic.length > 0) {
-					topics.add(topic);
-				}
-			}
-		}
-
-		return Array.from(topics).sort((left, right) =>
-			left.localeCompare(right),
-		);
 	}
 
 	getTodayDate(): string {
@@ -2997,36 +2837,6 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "generate-mysticism-topic-index",
-			name: "Generate Topic Index",
-			callback: () => {
-				const topics = this.getLogTopics("2026-01-01");
-				if (topics.length === 0) {
-					new Notice("No topics found since 2026-01-01");
-					return;
-				}
-
-				new TopicSuggestModal(this.app, topics, async (topic) => {
-					try {
-						const file = await this.generateTopicIndex(
-							"2026-01-01",
-							topic,
-						);
-						this.openViewInNewTabIfNotOpened(file.path);
-						new Notice(`Generated topic index: ${file.path}`);
-					} catch (error) {
-						console.error("Unable to generate topic index", error);
-						new Notice(
-							error instanceof Error
-								? error.message
-								: "Unable to generate topic index",
-						);
-					}
-				}).open();
-			},
-		});
-
-		this.addCommand({
 			id: "fuck-you-gepeto",
 			name: "Fuck You Gepeto",
 			callback: () => {
@@ -3039,17 +2849,6 @@ export default class MyPlugin extends Plugin {
 								`- [ ] [[${log.file.path}#ANV|${log.headline}]]`,
 							);
 						}
-
-						this.app.vault.create(
-							`${uuidv4()}.md`,
-							logs.join("\n"),
-						);
-
-						// const content =topic
-						//   .map((topic) => `- ${topic}`)
-						//   .join("\n");
-						// const output =
-						//   content.length === 0 ? "" : `${content}\n`;
 					}
 				}
 
@@ -3058,42 +2857,6 @@ export default class MyPlugin extends Plugin {
 					this.getGepetoTopics(),
 					(path) => this.openViewInNewTabIfNotOpened(path, "source"),
 				).open();
-			},
-		});
-
-		this.addCommand({
-			id: "generate-topic-listing-from-2026",
-			name: "Generate Topic Listing From 2026",
-			callback: async () => {
-				try {
-					const file = await this.generateTopicListing("2024-01-01");
-					new Notice(`Generated topic listing: ${file.path}`);
-				} catch (error) {
-					console.error("Unable to generate topic listing", error);
-					new Notice(
-						error instanceof Error
-							? error.message
-							: "Unable to generate topic listing",
-					);
-				}
-			},
-		});
-
-		this.addCommand({
-			id: "name-first-wikilink",
-			name: "Name First Wikilink",
-			editorCallback: (editor: Editor) => {
-				const cursor = editor.getCursor();
-				const link = findFirstWikiLink(
-					editor.getLine(cursor.line),
-					cursor.line,
-				);
-				if (link === null) {
-					new Notice("No wikilink found on the current line");
-					return;
-				}
-
-				new NamedLinkSuggestModal(this.app, editor, link).open();
 			},
 		});
 
@@ -3434,17 +3197,6 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "open-inbox",
-			name: "Open Inbox",
-			// @ts-ignore
-			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/8c7aad2a-b67f-44b7-86fd-27a50410be65.md",
-				);
-			},
-		});
-
-		this.addCommand({
 			id: "open-planning",
 			name: "Open Planning",
 			// @ts-ignore
@@ -3489,19 +3241,6 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "open-todays-log",
-			name: "Open Today's Logs",
-			// @ts-ignore
-			callback: () => {
-				const nowIso = this.getTodayDate();
-				// @ts-ignore
-				if (!this.loadNoteNamed(nowIso)) {
-					this.note(nowIso);
-				}
-			},
-		});
-
-		this.addCommand({
 			id: "add-topic-to-log",
 			name: "Add Topic to Log",
 			callback: () => {
@@ -3535,98 +3274,11 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "check-duplicates",
-			name: "Check for Duplicates",
-			// @ts-ignore
-			callback: () => {
-				const res = {};
-				// @ts-ignore
-				const dv = this.app.plugins.plugins.dataview.api;
-				// @ts-ignore
-				const pages = dv.pages(`"${Paths.Notes}"`);
-				for (const page of pages) {
-					const uuid = page.file.name;
-					const cache = this.getFileCacheFromUUID(uuid);
-					if (cache === undefined) {
-						console.warn(
-							`Possible invalid frontmatter for: ${uuid}`,
-						);
-						return;
-					}
-
-					const name = this.getResourceName(cache);
-
-					if (name === undefined) {
-						continue;
-					}
-
-					// is not date format
-					if (!Helper.isDate(name)) {
-						continue;
-					}
-
-					if (res[name] === undefined || res[name] === null) {
-						res[name] = [uuid];
-					} else {
-						res[name].push(uuid);
-					}
-				}
-
-				const keys = Object.keys(res);
-				keys.sort();
-				for (const key of keys) {
-					if (res[key].length > 1) {
-						console.log(key);
-						for (const page of res[key]) {
-							console.log(`	${page}`);
-						}
-					}
-				}
-			},
-		});
-
-		this.addCommand({
-			id: "open-yesterdays-logs",
-			name: "Open Yesterday's Logs",
-			// @ts-ignore
-			callback: () => {
-				const now = new Date();
-				now.setDate(now.getDate() - 1);
-				const nowIso = now.toISOString().slice(0, 10);
-				this.loadNoteNamed(nowIso);
-			},
-		});
-
-		this.addCommand({
 			id: "open-todays-daily",
 			name: "Open Today's Daily",
 			// @ts-ignore
 			callback: () => {
 				const now = new Date();
-				const nowIso = now.toISOString().slice(0, 10);
-				this.loadActionNamed(nowIso);
-			},
-		});
-
-		this.addCommand({
-			id: "open-tomorrows-daily",
-			name: "Open Tomorrow's Daily",
-			// @ts-ignore
-			callback: () => {
-				const now = new Date();
-				now.setDate(now.getDate() + 1);
-				const nowIso = now.toISOString().slice(0, 10);
-				this.loadActionNamed(nowIso);
-			},
-		});
-
-		this.addCommand({
-			id: "open-yesterdays-daily",
-			name: "Open Yesterday's Daily",
-			// @ts-ignore
-			callback: () => {
-				const now = new Date();
-				now.setDate(now.getDate() - 1);
 				const nowIso = now.toISOString().slice(0, 10);
 				this.loadActionNamed(nowIso);
 			},
@@ -3845,72 +3497,6 @@ export default class MyPlugin extends Plugin {
 				}
 
 				this.app.vault.delete(file);
-			},
-		});
-
-		this.addCommand({
-			id: "append-to-inbox",
-			name: "Append to Inbox",
-			// @ts-ignore
-			callback: () => {
-				// ouverture pas instantanée
-				const f = this.app.vault.getAbstractFileByPath("INBOX.md");
-				if (f === undefined || f === null) {
-					console.warn(`file not found INBOX.md`);
-					return;
-				}
-
-				const active = this.app.workspace.getLeaf();
-				// @ts-ignore
-				const root = active.parent;
-				// rechercher si pas déja ouvert dans les onglets actifs
-				// sinon créer un nouvel onglet, ouvrir le fichier, et en faire l'onglet actif
-				let found = false;
-				let node = undefined;
-				const emptyTabs = [];
-
-				for (const leaf of root.children) {
-					const file = this.getFileFromLeaf(leaf);
-					if (file === undefined || file === null) {
-						emptyTabs.push(leaf);
-						continue;
-					}
-
-					if (file.name === f.name) {
-						found = true;
-						node = leaf;
-					}
-				}
-
-				if (!found) {
-					if (emptyTabs.length > 0) {
-						node = emptyTabs[0];
-					} else {
-						this.app.workspace.createLeafInParent(
-							root,
-							root.children.length + 1,
-						);
-						node = root.children[root.children.length - 1];
-					}
-				}
-
-				const editorAction = (node) => {
-					// @ts-ignore
-					const editor = node.view.sourceMode.cmEditor;
-					editor.insertText("\n\n---\n\n", editor.lastLine());
-					editor.setCursor(editor.lastLine(), 0);
-				};
-
-				if (
-					this.app.workspace.getActiveFile() === null ||
-					this.app.workspace.getActiveFile().name !== "INBOX.md"
-				) {
-					node.openFile(f, {
-						active: true,
-					}).then((_) => editorAction(node));
-				} else {
-					editorAction(node);
-				}
 			},
 		});
 
