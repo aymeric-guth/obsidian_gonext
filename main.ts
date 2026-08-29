@@ -967,7 +967,57 @@ export default class MyPlugin extends Plugin {
 		return this.vaultContentDict[_id];
 	}
 
-	processLinks = function (cache, f, graph, tPos, direction, uuid) {
+	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
+		for (const link of cache.links) {
+			Assert.True(cache !== undefined, "cache is undefined");
+			Assert.True(f !== undefined, "f is undefined");
+			Assert.True(graph !== undefined, "graph is undefined");
+			Assert.True(tPos !== undefined, "tPos is undefined");
+			Assert.True(direction !== undefined, "direction is undefined");
+
+			if (
+				link.position.start.offset > tPos.start &&
+				link.position.end.offset <= tPos.end
+			) {
+				const linktext = parseLinktext(link.link);
+				const file = this.app.metadataCache.getFirstLinkpathDest(
+					linktext.path,
+					f.path,
+				);
+				// les fichiers non markdown sont ignorés
+				if (!(file instanceof TFile) || file.extension !== "md") {
+					continue;
+				}
+
+				if (file.basename === uuid) {
+					continue;
+				}
+
+				// Verbatims/ et Actions/ sont ignorés
+				const parent = file.parent;
+
+				if (parent.name != "Verbatim") {
+					continue;
+				}
+
+				// console.log(
+				// 	`uuid: ${uuid}\ndirection: ${direction}\nfile.basename: ${file.basename}`,
+				// );
+				if (Object.keys(verbatims).contains(uuid)) {
+					console.log(
+						`error while procesing link with uuid: ${uuid}`,
+					);
+					continue;
+				}
+
+				if (!graph[uuid][direction].contains(file.basename)) {
+					graph[uuid][direction].push(file.basename);
+				}
+			}
+		}
+	}
+
+	processLinks(cache, f, graph, tPos, direction, uuid) {
 		for (const link of cache.links) {
 			// if (uuid === "29210764-5593-497e-8888-d6b925b9c199") {
 			// 	console.log(
@@ -993,12 +1043,15 @@ export default class MyPlugin extends Plugin {
 				if (!(file instanceof TFile) || file.extension !== "md") {
 					continue;
 				}
-				// Verbatims/ et Actions/ sont ignorés
-				if (file.path.split("/")[0] != "Notes") {
+
+				if (file.basename === uuid) {
 					continue;
 				}
 
-				if (file.basename === uuid) {
+				// Verbatims/ et Actions/ sont ignorés
+				const parent = file.parent;
+
+				if (parent.name != "Notes") {
 					continue;
 				}
 
@@ -1007,7 +1060,7 @@ export default class MyPlugin extends Plugin {
 				}
 			}
 		}
-	};
+	}
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
 		const f = this.vaultContentDict[_id];
@@ -1045,17 +1098,16 @@ export default class MyPlugin extends Plugin {
 		return Array.from(entries.values());
 	}
 
-	buildNotesGraph() {
-		const graph = {};
+	buildRevisionsTree() {
 		const revisionsTree = {};
-		const candidates = [];
 
 		for (const f of this.app.vault.getFiles()) {
 			if (f.extension != "md") {
 				continue;
 			}
 
-			if (f.path.split("/")[0] != "Notes") {
+			const parent = f.parent;
+			if (parent.name != "Notes") {
 				continue;
 			}
 
@@ -1065,11 +1117,87 @@ export default class MyPlugin extends Plugin {
 				continue;
 			}
 
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const name = this.getResourceName(cache);
+			if (Helper.isDate(name)) {
+				continue;
+			}
+
+			if (!name.endsWith(".")) {
+				if (revisionsTree[name] === undefined) {
+					revisionsTree[name] = [[f, cache]];
+				} else {
+					revisionsTree[name].push([f, cache]);
+				}
+			}
+		}
+
+		for (const name of Object.keys(revisionsTree)) {
+			const revisions = revisionsTree[name];
+			if (revisions.length <= 1) {
+				continue;
+			}
+
+			revisions.sort((a, b) => {
+				const [fA, cacheA] = a;
+				const [fB, cacheB] = b;
+				const dtARaw = cacheA?.frontmatter?.created_at;
+				const dtBRaw = cacheB?.frontmatter?.created_at;
+
+				if (dtARaw === undefined) {
+					console.warn(`Invalid frontmatter for ${fA.basename}`);
+					return -1;
+				} else if (dtBRaw === undefined) {
+					console.warn(`Invalid frontmatter for ${fB.basename}`);
+					return 1;
+				}
+
+				const dtA = new Date(dtARaw);
+				const dtB = new Date(dtBRaw);
+
+				// newest revision first
+				return dtB.getTime() - dtA.getTime();
+			});
+		}
+
+		return revisionsTree;
+	}
+
+	buildNotesGraph() {
+		const graph = {};
+		const revisionsTree = {};
+		const candidates = [];
+		const verbatims = {};
+
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			const parent = f.parent;
+			if (parent.name === "Verbatim") {
+				verbatims[f.basename] = [f, cache];
+				continue;
+			} else if (parent.name != "Notes") {
+				continue;
+			}
+
 			const uuid = f.basename;
 			if (graph[uuid] === undefined) {
 				graph[uuid] = {
 					in: [],
 					out: [],
+					verbatimIn: [],
+					verbatimOut: [],
 				};
 			}
 
@@ -1190,10 +1318,40 @@ export default class MyPlugin extends Plugin {
 
 			if (inPos !== undefined) {
 				this.processLinks(cache, f, graph, inPos, "in", uuid);
+				if (Object.keys(verbatims).contains(uuid)) {
+					console.log(
+						`error before procesing link with uuid: ${uuid}`,
+					);
+				} else {
+					this.processVerbatimLinks(
+						cache,
+						f,
+						graph,
+						verbatims,
+						inPos,
+						"verbatimIn",
+						uuid,
+					);
+				}
 			}
 
 			if (outPos !== undefined) {
 				this.processLinks(cache, f, graph, outPos, "out", uuid);
+				if (Object.keys(verbatims).contains(uuid)) {
+					console.log(
+						`error before procesing link with uuid: ${uuid}`,
+					);
+				} else {
+					this.processVerbatimLinks(
+						cache,
+						f,
+						graph,
+						verbatims,
+						outPos,
+						"verbatimOut",
+						uuid,
+					);
+				}
 			}
 		}
 
@@ -1255,6 +1413,37 @@ export default class MyPlugin extends Plugin {
 				if (!graph[node]["in"].contains(id)) {
 					graph[node]["in"].push(id);
 				}
+			}
+		}
+
+		// ajout des inlink et outlink verbatim
+		for (const id of Object.keys(graph)) {
+			for (const node of graph[id]["verbatimIn"]) {
+				if (Object.keys(verbatims).contains(id)) {
+					console.log(`error while after link with uuid: ${id}`);
+					continue;
+				}
+
+				if (!graph[id]["in"].contains(node)) {
+					graph[id]["in"].push(node);
+				}
+			}
+
+			for (const node of graph[id]["verbatimOut"]) {
+				if (Object.keys(verbatims).contains(id)) {
+					console.log(`error while after link with uuid: ${id}`);
+					continue;
+				}
+
+				if (!graph[id]["out"].contains(node)) {
+					graph[id]["out"].push(node);
+				}
+			}
+		}
+
+		for (const id of Object.keys(graph)) {
+			if (Object.keys(verbatims).contains(id)) {
+				console.log(`uuid: ${id} should not be at top level.`);
 			}
 		}
 
@@ -2626,8 +2815,8 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "find-omega",
-			name: "Find Omega",
+			id: "find-omega-notes",
+			name: "Find Omega Notes",
 			callback: async () => {
 				const index = this.findByName("index");
 				if (index === undefined) {
@@ -2704,15 +2893,144 @@ export default class MyPlugin extends Plugin {
 					const nameA = a.split("|");
 					const nameB = b.split("|");
 					const arr = [nameA[1], nameB[1]];
-					console.log(arr);
 					arr.sort();
-					console.log(arr);
 					if (arr[0] === nameA[1]) {
 						return -1;
 					} else {
 						return 1;
 					}
 				});
+
+				const reportUuid = uuidv4();
+				await this.app.vault.create(
+					`${reportUuid}.md`,
+					result.join("\n"),
+				);
+				this.openViewInNewTabIfNotOpened(`${reportUuid}.md`);
+			},
+		});
+
+		this.addCommand({
+			id: "find-omega-verbatims",
+			name: "Find Omega Verbatims",
+			callback: async () => {
+				const index = this.findByName("index");
+				if (index === undefined) {
+					new Notice(`Index was not found`);
+					return;
+				}
+
+				const [fIndex, _] = index;
+				const uuidIndex = fIndex.basename;
+				const graph = this.buildNotesGraph();
+				const visited = [];
+				const q = [uuidIndex];
+
+				while (q.length > 0) {
+					const nodeId = q.pop();
+
+					if (visited.contains(nodeId)) {
+						continue;
+					}
+
+					for (const node of graph[nodeId].out) {
+						const f = this.getFileFromUUID(node);
+						if (f.parent.name != "Verbatim") {
+							q.push(node);
+						} else {
+							visited.push(node);
+						}
+					}
+
+					for (const node of graph[nodeId].in) {
+						const f = this.getFileFromUUID(node);
+						if (f.parent.name != "Verbatim") {
+							q.push(node);
+						} else {
+							visited.push(node);
+						}
+					}
+
+					visited.push(nodeId);
+				}
+
+				const omegas = [];
+				for (const f of this.app.vault.getFiles()) {
+					if (f.extension != "md") {
+						continue;
+					}
+
+					if (f.parent.name != "Verbatim") {
+						continue;
+					}
+
+					const uuid = f.basename;
+					const cache = this.getFileCacheFromUUID(uuid);
+					if (cache === undefined) {
+						console.warn(`Cache not available for ${uuid}`);
+						continue;
+					}
+
+					if (!visited.contains(uuid)) {
+						if (!omegas.contains(uuid)) {
+							omegas.push(uuid);
+						}
+					}
+				}
+
+				const result = [];
+				for (const uuid of omegas) {
+					const cache = this.getFileCacheFromUUID(uuid);
+					if (cache !== undefined) {
+						const name = this.getResourceName(cache);
+						result.push(`[[${uuid}#${name}|${name}]]`);
+					} else {
+						result.push(`[[${uuid}|${uuid}]]`);
+					}
+				}
+
+				result.sort((a, b) => {
+					const nameA = a.split("|");
+					const nameB = b.split("|");
+					const arr = [nameA[1], nameB[1]];
+					arr.sort();
+					if (arr[0] === nameA[1]) {
+						return -1;
+					} else {
+						return 1;
+					}
+				});
+
+				const reportUuid = uuidv4();
+				await this.app.vault.create(
+					`${reportUuid}.md`,
+					result.join("\n"),
+				);
+				this.openViewInNewTabIfNotOpened(`${reportUuid}.md`);
+			},
+		});
+
+		this.addCommand({
+			id: "inventory-revisions",
+			name: "Inventory Revisions",
+			callback: async () => {
+				const revisions = this.buildRevisionsTree();
+
+				const result = ["# revisions"];
+				const names = Object.keys(revisions);
+				names.sort();
+				for (const name of names) {
+					const revision = revisions[name];
+					if (revision === undefined || revision.length <= 1) {
+						continue;
+					}
+
+					for (const [fRev, _] of revision) {
+						const uuid = fRev.basename;
+						result.push(`[[${uuid}#${name}|${name}]]`);
+					}
+					result.push("\n");
+				}
 
 				const reportUuid = uuidv4();
 				await this.app.vault.create(
