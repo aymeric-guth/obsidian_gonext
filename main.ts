@@ -1995,10 +1995,11 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		const newLink = `[[${logFile.basename}#${topic}|${logDate}]]`;
+		const newLink = `[[${logFile.basename}#${topic}|${topic}]]`;
 		await this.app.vault.process(nodeFile, (markdown) =>
 			this.updateNodeLogs(nodeFile, markdown, newLink, logDate),
 		);
+
 		new Notice(`Linked topic "${topic}" to "${node.alias}"`);
 	}
 
@@ -2223,7 +2224,7 @@ export default class MyPlugin extends Plugin {
 		const uuid = uuidv4();
 		const heading = name ?? "";
 		const path = `${Paths.Notes}/${uuid}.md`;
-		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP \n- LNB\n- FNMT\n- LAT \n- BT \n- ETFA \n- WUT \n`;
+		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP   \n- FNMT\n- FNNT\n- LAT  \n- WUT  \n- TST  \n- BT   \n- ETFA \n`;
 		return this.app.vault.create(path, data);
 	}
 
