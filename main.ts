@@ -2756,9 +2756,6 @@ export default class MyPlugin extends Plugin {
 		console.log("gonext - onload()");
 		await this.loadSettings();
 		// @ts-ignore
-		// @ts-ignore
-		// this.dv = this.app.plugins.plugins.dataview.api;
-		// @ts-ignore
 		this.files = {};
 		this.api = {};
 
@@ -2923,7 +2920,13 @@ export default class MyPlugin extends Plugin {
 
 				const [fIndex, _] = index;
 				const uuidIndex = fIndex.basename;
+				const dtIn = new Date();
 				const graph = this.buildNotesGraph();
+				const dtOut = new Date();
+				console.log(
+					`buidNotesGraph took: ${dtOut.getTime() - dtIn.getTime()}`,
+				);
+
 				const visited = [];
 				const q = [uuidIndex];
 
@@ -3046,6 +3049,8 @@ export default class MyPlugin extends Plugin {
 			id: "search-index-links",
 			name: "Search Index Links",
 			callback: () => {
+				const graph = this.buildNotesGraph();
+
 				const entries = this.getIndexLinkEntries();
 				if (entries === null) {
 					return;
@@ -4067,69 +4072,128 @@ export default class MyPlugin extends Plugin {
 		}
 	}
 
+	// open asset
 	findResourceNamed(name: string, path: string): string {
 		// @ts-ignore
-		const dv = this.app.plugins.plugins.dataview.api;
-		const pages = dv.pages(`"${path}"`).where((page) => {
-			const _uuid = page.file.name;
-			const _cache = this.getFileCacheFromUUID(_uuid);
-			if (_cache === undefined) {
-				console.warn(`Possible invalid frontmatter for: ${_uuid} `);
-				return false;
+		const candidates = [];
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
 			}
 
-			const _name = this.getResourceName(_cache);
-			if (_name === undefined) {
-				return false;
+			const parent = f.parent;
+			if (parent.name != path) {
+				continue;
 			}
 
-			if (_name !== name) {
-				return false;
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
 			}
 
-			return true;
-		});
-
-		if (pages.length === 0) {
-			return "";
-		} else {
-			return pages[0].file.name;
-		}
-	}
-
-	loadResourceNamed(name: string, path: string): boolean {
-		// @ts-ignore
-		const dv = this.app.plugins.plugins.dataview.api;
-		const pages = dv.pages(`"${path}"`).where((page) => {
-			const uuid = page.file.name;
-			const cache = this.getFileCacheFromUUID(uuid);
-			if (cache === undefined) {
-				console.warn(`Possible invalid frontmatter for: ${uuid} `);
-				return false;
+			if (cache.headings.length < 1) {
+				continue;
 			}
 
 			const _name = this.getResourceName(cache);
 			if (_name === undefined) {
-				return false;
+				continue;
 			}
 
 			if (_name !== name) {
-				return false;
+				continue;
 			}
 
-			return true;
-		});
-
-		if (pages.length === 0) {
-			return false;
+			candidates.push([f, cache]);
 		}
 
-		if (pages.length > 1) {
+		if (candidates === undefined || candidates.length === 0) {
+			return "";
+		} else {
+			return candidates[0][0].basename;
+		}
+	}
+
+	loadResourceNamed(name: string, path: string): boolean {
+		const candidates = [];
+		for (const f of this.app.vault.getFiles()) {
+			if (f.extension != "md") {
+				continue;
+			}
+
+			const parent = f.parent;
+			if (parent.name != path) {
+				continue;
+			}
+
+			const cache = this.app.metadataCache.getFileCache(f);
+			if (cache === null || cache === undefined) {
+				console.warn(`Note metadata is not ready: ${f} `);
+				continue;
+			}
+
+			if (cache.headings.length < 1) {
+				continue;
+			}
+
+			const _name = this.getResourceName(cache);
+			if (_name === undefined) {
+				continue;
+			}
+
+			if (_name !== name) {
+				continue;
+			}
+
+			candidates.push([f, cache]);
+		}
+
+		if (candidates === undefined) {
+			console.warn(`No match for: ${path}/${name}`);
+			return;
+		}
+
+		if (candidates.length > 1) {
 			console.warn(`Multiple matches for: ${path}/${name}`);
 		}
 
-		this.openViewInNewTabIfNotOpened(`${path}/${pages[0].file.name}.md`);
+		this.openViewInNewTabIfNotOpened(
+			`${path}/${candidates[0][0].basename}.md`,
+		);
 		return true;
+
+		if (candidates === undefined || candidates.length === 0) {
+			return "";
+		} else {
+			return candidates[0][0].basename;
+		}
+
+		// // @ts-ignore
+		// const dv = this.app.plugins.plugins.dataview.api;
+		// const pages = dv.pages(`"${path}"`).where((page) => {
+		// 	const uuid = page.file.name;
+		// 	const cache = this.getFileCacheFromUUID(uuid);
+		// 	if (cache === undefined) {
+		// 		console.warn(`Possible invalid frontmatter for: ${uuid} `);
+		// 		return false;
+		// 	}
+
+		// 	const _name = this.getResourceName(cache);
+		// 	if (_name === undefined) {
+		// 		return false;
+		// 	}
+
+		// 	if (_name !== name) {
+		// 		return false;
+		// 	}
+
+		// 	return true;
+		// });
+
+		// if (pages.length === 0) {
+		// 	return false;
+		// }
 	}
 
 	loadActionNamed(name: string): boolean {
