@@ -2673,47 +2673,6 @@ export default class MyPlugin extends Plugin {
 		);
 
 		this.addCommand({
-			id: "list-projects",
-			name: "List Projects",
-			callback: () => {
-				const projects = [];
-				for (const f of this.app.vault.getFiles()) {
-					if (f.extension != "md") {
-						continue;
-					}
-
-					if (f.path.split("/")[0] != "Actions") {
-						continue;
-					}
-
-					const cache = this.app.metadataCache.getFileCache(f);
-					if (cache === null || cache === undefined) {
-						console.warn(`Note metadata is not ready: ${f}`);
-						continue;
-					}
-
-					if (cache.headings.length < 1) {
-						continue;
-					}
-
-					const headline = this.getResourceName(cache);
-					if (Helper.isDate(headline)) {
-						continue;
-					}
-
-					const uuid = cache.frontmatter.uuid;
-					if (uuid === undefined || uuid === null) {
-						console.warn(`uuid undefined for: ${f.path}`);
-						continue;
-					}
-
-					projects.push(`[[${uuid}|${headline}]]`);
-				}
-				this.app.vault.create(`${uuidv4()}.md`, projects.join("\n"));
-			},
-		});
-
-		this.addCommand({
 			id: "find-omega-notes",
 			name: "Find Omega Notes",
 			callback: async () => {
