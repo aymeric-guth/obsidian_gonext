@@ -3633,17 +3633,6 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "open-todays-daily",
-			name: "Open Today's Daily",
-			// @ts-ignore
-			callback: () => {
-				const now = new Date();
-				const nowIso = now.toISOString().slice(0, 10);
-				this.loadActionNamed(nowIso);
-			},
-		});
-
-		this.addCommand({
 			id: "generate-note",
 			name: "Generate Note",
 			// @ts-ignore
@@ -4162,38 +4151,6 @@ export default class MyPlugin extends Plugin {
 			`${path}/${candidates[0][0].basename}.md`,
 		);
 		return true;
-
-		if (candidates === undefined || candidates.length === 0) {
-			return "";
-		} else {
-			return candidates[0][0].basename;
-		}
-
-		// // @ts-ignore
-		// const dv = this.app.plugins.plugins.dataview.api;
-		// const pages = dv.pages(`"${path}"`).where((page) => {
-		// 	const uuid = page.file.name;
-		// 	const cache = this.getFileCacheFromUUID(uuid);
-		// 	if (cache === undefined) {
-		// 		console.warn(`Possible invalid frontmatter for: ${uuid} `);
-		// 		return false;
-		// 	}
-
-		// 	const _name = this.getResourceName(cache);
-		// 	if (_name === undefined) {
-		// 		return false;
-		// 	}
-
-		// 	if (_name !== name) {
-		// 		return false;
-		// 	}
-
-		// 	return true;
-		// });
-
-		// if (pages.length === 0) {
-		// 	return false;
-		// }
 	}
 
 	loadActionNamed(name: string): boolean {
