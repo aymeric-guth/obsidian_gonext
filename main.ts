@@ -2,7 +2,6 @@
 import {
 	App,
 	Component,
-	FuzzyMatch,
 	FuzzySuggestModal,
 	Plugin,
 	Workspace,
@@ -568,15 +567,10 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
 		app: App,
 		private topics: string[],
 		private onChooseTopic: (topic: string) => void,
-		private allowCreate = false,
 	) {
 		super(app);
-		this.setPlaceholder(
-			allowCreate ? "Find or create a topic..." : "Select a topic...",
-		);
-		this.emptyStateText = allowCreate
-			? "Type a topic to create it"
-			: "No matching topic";
+		this.setPlaceholder("Select a topic...");
+		this.emptyStateText = "No matching topic";
 	}
 
 	getItems(): string[] {
@@ -585,26 +579,6 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
 
 	getItemText(topic: string): string {
 		return topic;
-	}
-
-	getSuggestions(query: string): FuzzyMatch<string>[] {
-		const topic = normalizeHeadingText(query);
-		const suggestions = super.getSuggestions(topic);
-		if (
-			!this.allowCreate ||
-			topic.length === 0 ||
-			this.topics.includes(topic)
-		) {
-			return suggestions;
-		}
-
-		return [
-			{
-				item: topic,
-				match: { score: 0, matches: [[0, topic.length]] },
-			},
-			...suggestions,
-		];
 	}
 
 	onChooseItem(topic: string): void {
@@ -1859,6 +1833,24 @@ export default class MyPlugin extends Plugin {
 		editor.setCursor(cursor);
 		editor.scrollIntoView({ from: cursor, to: cursor }, true);
 		editor.focus();
+
+		window.requestAnimationFrame(() => {
+			const activeElement = view.contentEl.ownerDocument.activeElement;
+			const target =
+				activeElement !== null && view.contentEl.contains(activeElement)
+					? activeElement
+					: view.contentEl.querySelector(".cm-content");
+
+			target?.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "A",
+					code: "KeyA",
+					shiftKey: true,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		});
 	}
 
 	getLogLinkDate(link: string, sourcePath: string): string | undefined {
@@ -2255,105 +2247,6 @@ export default class MyPlugin extends Plugin {
 		);
 	}
 
-	async placeCursorAtTopic(
-		file: TFile,
-		topic: string,
-		markdown: string,
-	): Promise<void> {
-		const heading = getMarkdownHeadings(markdown)
-			.reverse()
-			.find(
-				(candidate) =>
-					candidate.level === 3 && candidate.heading === topic,
-			);
-		if (heading === undefined) {
-			return;
-		}
-
-		for (let attempt = 0; attempt < 5; attempt += 1) {
-			const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-			if (view?.file?.path === file.path) {
-				const position = {
-					line: heading.line,
-					ch: view.editor.getLine(heading.line).length,
-				};
-				view.editor.setCursor(position);
-				view.editor.scrollIntoView(
-					{ from: position, to: position },
-					true,
-				);
-				view.editor.focus();
-				return;
-			}
-
-			await new Promise<void>((resolve) => {
-				window.setTimeout(resolve, 25);
-			});
-		}
-	}
-
-	async openOrCreateLogTopic(
-		file: TFile,
-		logDate: string,
-		topic: string,
-	): Promise<void> {
-		const normalizedTopic = normalizeHeadingText(topic);
-		if (normalizedTopic.length === 0) {
-			new Notice("Topic cannot be empty");
-			return;
-		}
-
-		const markdown = await this.app.vault.read(file);
-		if (this.getLogEntryDate(file, markdown) !== logDate) {
-			new Notice("Today's log entry is no longer valid");
-			return;
-		}
-
-		let created = false;
-		let currentMarkdown = markdown;
-		if (!this.getTopicsFromMarkdown(markdown).includes(normalizedTopic)) {
-			currentMarkdown = await this.app.vault.process(file, (content) => {
-				if (this.getLogEntryDate(file, content) !== logDate) {
-					throw new ValidationError(
-						"Today's log entry is no longer valid",
-					);
-				}
-
-				if (
-					this.getTopicsFromMarkdown(content).includes(
-						normalizedTopic,
-					)
-				) {
-					return content;
-				}
-
-				created = true;
-				const newline = markdown.includes("\r\n") ? "\r\n" : "\n";
-				let separator = "";
-
-				if (
-					markdown.length > 0 &&
-					!markdown.endsWith(newline + newline)
-				) {
-					separator = markdown.endsWith(newline)
-						? newline
-						: newline + newline;
-				}
-
-				return `${markdown}${separator}### ${topic}${newline}`;
-			});
-		}
-
-		await this.openLogAtTopic(file, normalizedTopic);
-		if (created) {
-			await this.placeCursorAtTopic(
-				file,
-				normalizedTopic,
-				currentMarkdown,
-			);
-		}
-	}
-
 	async showLogTopicPicker(): Promise<void> {
 		const today = this.getTodayDate();
 		const logEntries = this.getDatedNotes((date) => date === today);
@@ -2362,34 +2255,42 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		const file =
-			logEntries.length === 1
-				? logEntries[0].file
-				: await this.createLogsFile(today);
-		await this.openFileInExistingOrNewLeaf(file);
+		if (logEntries.length === 0) {
+			const file = await this.createLogsFile(today);
+			await this.openFileInExistingOrNewLeaf(file);
+			return;
+		}
 
+		const file = logEntries[0].file;
 		const markdown = await this.app.vault.cachedRead(file);
 		if (this.getLogEntryDate(file, markdown) !== today) {
 			new Notice(`Today's log entry is not ready: ${today}`);
 			return;
 		}
 
-		const topics = this.getTopicsFromMarkdown(markdown);
-		new TopicSuggestModal(
-			this.app,
-			topics,
-			(topic) => {
-				this.openOrCreateLogTopic(file, today, topic).catch((error) => {
-					console.error("Unable to open or create log topic", error);
-					new Notice(
-						error instanceof Error
-							? error.message
-							: "Unable to open or create log topic",
-					);
-				});
-			},
-			true,
-		).open();
+		const topics = this.getTopicsFromMarkdown(markdown).sort(
+			(left, right) => left.localeCompare(right),
+		);
+		if (topics.length === 1) {
+			await this.openLogAtTopic(file, topics[0]);
+			return;
+		}
+
+		await this.openFileInExistingOrNewLeaf(file);
+		if (topics.length === 0) {
+			return;
+		}
+
+		new TopicSuggestModal(this.app, topics, (topic) => {
+			this.openLogAtTopic(file, topic).catch((error) => {
+				console.error("Unable to open log topic", error);
+				new Notice(
+					error instanceof Error
+						? error.message
+						: "Unable to open log topic",
+				);
+			});
+		}).open();
 	}
 
 	isHeadingAliasFile(file: TFile): boolean {
