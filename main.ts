@@ -78,6 +78,12 @@ interface ParsedWikiLink {
 	alias: string | undefined;
 }
 
+interface DecoratedBacklinkTitle {
+	originalText: string;
+	appliedText: string;
+	sourcePath: string;
+}
+
 /**
  * Calcule les principaux événements solaires et lunaires.
  *
@@ -859,6 +865,11 @@ export default class MyPlugin extends Plugin {
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
 	restoreNativeLinkSuggestionSort: (() => void) | undefined;
+	backlinkTitleObservers: Map<Document, MutationObserver> = new Map();
+	decoratedBacklinkTitles: Map<Element, DecoratedBacklinkTitle> =
+		new Map();
+	backlinkTitleRefreshFrame: number | undefined;
+	backlinkTitleDecoratorEnabled = false;
 
 	openViewInNewTabIfNotOpened(name: string, mode?: "source" | "preview") {
 		const f = this.app.vault.getAbstractFileByPath(name);
@@ -2307,6 +2318,269 @@ export default class MyPlugin extends Plugin {
 		return alias === "" ? undefined : alias;
 	}
 
+	startBacklinkTitleDecorator(): void {
+		if (!this.backlinkTitleDecoratorEnabled) {
+			return;
+		}
+		this.observeBacklinkTitlesInDocument(
+			this.app.workspace.containerEl.ownerDocument,
+		);
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			this.observeBacklinkTitlesInDocument(
+				leaf.view.containerEl.ownerDocument,
+			);
+		});
+		this.scheduleBacklinkTitleRefresh();
+	}
+
+	observeBacklinkTitlesInDocument(document: Document): void {
+		if (
+			this.backlinkTitleObservers.has(document) ||
+			document.body === null
+		) {
+			return;
+		}
+
+		const Observer = document.defaultView?.MutationObserver;
+		if (Observer === undefined) {
+			return;
+		}
+
+		const observer = new Observer((mutations) => {
+			if (
+				mutations.some((mutation) =>
+					this.mutationTouchesBacklinkPane(mutation),
+				)
+			) {
+				this.scheduleBacklinkTitleRefresh();
+			}
+		});
+		observer.observe(document.body, {
+			attributes: true,
+			attributeFilter: [
+				"data-file-path",
+				"data-href",
+				"data-path",
+				"href",
+			],
+			childList: true,
+			characterData: true,
+			subtree: true,
+		});
+		this.backlinkTitleObservers.set(document, observer);
+	}
+
+	mutationTouchesBacklinkPane(mutation: MutationRecord): boolean {
+		const target =
+			mutation.target.nodeType === 1
+				? (mutation.target as Element)
+				: mutation.target.parentElement;
+		if (target !== null && target.closest(".backlink-pane") !== null) {
+			return true;
+		}
+
+		return Array.from(mutation.addedNodes)
+			.concat(Array.from(mutation.removedNodes))
+			.some((node) => {
+				if (node.nodeType !== 1) {
+					return false;
+				}
+				const element = node as Element;
+				return (
+					element.matches(".backlink-pane") ||
+					element.querySelector(".backlink-pane") !== null
+				);
+			});
+	}
+
+	scheduleBacklinkTitleRefresh(): void {
+		if (
+			!this.backlinkTitleDecoratorEnabled ||
+			this.backlinkTitleRefreshFrame !== undefined
+		) {
+			return;
+		}
+
+		this.backlinkTitleRefreshFrame = window.requestAnimationFrame(() => {
+			this.backlinkTitleRefreshFrame = undefined;
+			this.refreshBacklinkTitles();
+		});
+	}
+
+	refreshBacklinkTitles(): void {
+		const visibleTitles = new Set<Element>();
+
+		for (const document of this.backlinkTitleObservers.keys()) {
+			for (const pane of Array.from(
+				document.querySelectorAll<Element>(".backlink-pane"),
+			)) {
+				const directContainers = Array.from(pane.children).filter(
+					(element) =>
+						element.classList.contains("search-result-container"),
+				);
+				const linkedMentions =
+					directContainers[0] ??
+					pane.querySelector<Element>(".search-result-container");
+				if (linkedMentions === null) {
+					continue;
+				}
+
+				for (const titleElement of Array.from(
+					linkedMentions.querySelectorAll<Element>(
+						".tree-item.search-result > .search-result-file-title > .tree-item-inner",
+					),
+				)) {
+					visibleTitles.add(titleElement);
+					this.decorateBacklinkTitle(titleElement);
+				}
+			}
+		}
+
+		for (const titleElement of this.decoratedBacklinkTitles.keys()) {
+			if (!titleElement.isConnected) {
+				this.decoratedBacklinkTitles.delete(titleElement);
+			} else if (!visibleTitles.has(titleElement)) {
+				this.restoreBacklinkTitle(titleElement);
+			}
+		}
+	}
+
+	decorateBacklinkTitle(titleElement: Element): void {
+		const previous = this.decoratedBacklinkTitles.get(titleElement);
+		const currentText = titleElement.textContent ?? "";
+		const originalText =
+			previous !== undefined && currentText === previous.appliedText
+				? previous.originalText
+				: currentText;
+		const sourceFile = this.resolveBacklinkSourceFile(
+			titleElement,
+			originalText,
+		);
+		if (sourceFile === undefined) {
+			if (previous !== undefined) {
+				this.restoreBacklinkTitle(titleElement);
+			}
+			return;
+		}
+
+		const cache = this.app.metadataCache.getFileCache(sourceFile);
+		const heading =
+			cache === null || cache === undefined
+				? undefined
+				: this.getFirstHeadingAlias(cache);
+		const appliedText = heading ?? originalText;
+		if (currentText !== appliedText) {
+			titleElement.textContent = appliedText;
+		}
+		titleElement.classList.add("gonext-backlink-title");
+		this.decoratedBacklinkTitles.set(titleElement, {
+			originalText,
+			appliedText,
+			sourcePath: sourceFile.path,
+		});
+	}
+
+	resolveBacklinkSourceFile(
+		titleElement: Element,
+		originalText: string,
+	): TFile | undefined {
+		const titleRow = titleElement.closest<Element>(
+			".search-result-file-title",
+		);
+		const resultRow = titleElement.closest<Element>(
+			".tree-item.search-result",
+		);
+		const elements = [titleRow, resultRow, titleElement].filter(
+			(element): element is Element => element !== null,
+		);
+		for (const element of elements) {
+			for (const attribute of [
+				"data-path",
+				"data-file-path",
+				"data-href",
+				"href",
+			]) {
+				const file = this.resolveBacklinkPath(
+					element.getAttribute(attribute),
+				);
+				if (file !== undefined) {
+					return file;
+				}
+			}
+		}
+
+		const normalizedTitle = originalText.trim().replace(/\.md$/i, "");
+		if (normalizedTitle === "") {
+			return undefined;
+		}
+		const matches = this.app.vault.getMarkdownFiles().filter((file) => {
+			const pathWithoutExtension = file.path.replace(/\.md$/i, "");
+			return (
+				file.basename === normalizedTitle ||
+				pathWithoutExtension === normalizedTitle
+			);
+		});
+		return matches.length === 1 ? matches[0] : undefined;
+	}
+
+	resolveBacklinkPath(path: string | null): TFile | undefined {
+		if (path === null || path.trim() === "") {
+			return undefined;
+		}
+
+		let decodedPath = path.trim();
+		try {
+			decodedPath = decodeURIComponent(decodedPath);
+		} catch {
+			// Keep the original value if it is not URI-encoded.
+		}
+		decodedPath = decodedPath.replace(/^\/+/, "");
+		const pathWithoutSubpath = decodedPath
+			.split("#", 1)[0]
+			.split("?", 1)[0];
+		const candidates = new Set<string>();
+		for (const value of [decodedPath, pathWithoutSubpath]) {
+			candidates.add(value);
+			candidates.add(value.endsWith(".md") ? value : `${value}.md`);
+		}
+		for (const candidate of candidates) {
+			const file = this.app.vault.getAbstractFileByPath(candidate);
+			if (file instanceof TFile && file.extension === "md") {
+				return file;
+			}
+		}
+		return undefined;
+	}
+
+	restoreBacklinkTitle(titleElement: Element): void {
+		const decorated = this.decoratedBacklinkTitles.get(titleElement);
+		if (decorated === undefined) {
+			return;
+		}
+		if (titleElement.textContent === decorated.appliedText) {
+			titleElement.textContent = decorated.originalText;
+		}
+		titleElement.classList.remove("gonext-backlink-title");
+		this.decoratedBacklinkTitles.delete(titleElement);
+	}
+
+	stopBacklinkTitleDecorator(): void {
+		this.backlinkTitleDecoratorEnabled = false;
+		for (const observer of this.backlinkTitleObservers.values()) {
+			observer.disconnect();
+		}
+		this.backlinkTitleObservers.clear();
+		if (this.backlinkTitleRefreshFrame !== undefined) {
+			window.cancelAnimationFrame(this.backlinkTitleRefreshFrame);
+			this.backlinkTitleRefreshFrame = undefined;
+		}
+		for (const titleElement of Array.from(
+			this.decoratedBacklinkTitles.keys(),
+		)) {
+			this.restoreBacklinkTitle(titleElement);
+		}
+	}
+
 	getCreatedAt(file: TFile): number {
 		const cache = this.app.metadataCache.getFileCache(file);
 		const createdAt = cache?.frontmatter?.created_at;
@@ -2656,6 +2930,7 @@ export default class MyPlugin extends Plugin {
 	async onload() {
 		console.log("gonext - onload()");
 		await this.loadSettings();
+		this.backlinkTitleDecoratorEnabled = true;
 		// @ts-ignore
 		this.files = {};
 		this.api = {};
@@ -3722,6 +3997,7 @@ export default class MyPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			console.log("workspace - layout-ready");
 			this.patchNativeLinkSuggestionSort();
+			this.startBacklinkTitleDecorator();
 			for (const f of this.app.vault.getFiles()) {
 				const uuid = f.basename;
 				if (!Helper.isUUID(uuid)) {
@@ -3749,6 +4025,13 @@ export default class MyPlugin extends Plugin {
 		this.registerEvent(
 			this.app.metadataCache.on("changed", (file: TFile) => {
 				if (
+					Array.from(this.decoratedBacklinkTitles.values()).some(
+						(title) => title.sourcePath === file.path,
+					)
+				) {
+					this.scheduleBacklinkTitleRefresh();
+				}
+				if (
 					this.isHeadingAliasFile(file) ||
 					this.settings.managedHeadingAliases[file.path] !== undefined
 				) {
@@ -3759,6 +4042,7 @@ export default class MyPlugin extends Plugin {
 
 		this.registerEvent(
 			this.app.vault.on("rename", (abstractFile, oldPath) => {
+				this.scheduleBacklinkTitleRefresh();
 				if (!(abstractFile instanceof TFile)) {
 					const oldPrefix = `${oldPath}/`;
 					const newPrefix = `${abstractFile.path}/`;
@@ -3818,6 +4102,7 @@ export default class MyPlugin extends Plugin {
 
 		this.registerEvent(
 			this.app.vault.on("delete", (abstractFile) => {
+				this.scheduleBacklinkTitleRefresh();
 				if (!(abstractFile instanceof TFile)) {
 					const prefix = `${abstractFile.path}/`;
 					for (const path of Object.keys(
@@ -3857,6 +4142,31 @@ export default class MyPlugin extends Plugin {
 		this.app.workspace.on("resize", () => {
 			return this.sneakyTabRenamer(this.app);
 		});
+
+		this.registerEvent(
+			this.app.workspace.on("layout-change", () => {
+				this.startBacklinkTitleDecorator();
+			}),
+		);
+
+		this.registerEvent(
+			this.app.workspace.on("window-open", (_workspaceWindow, window) => {
+				this.observeBacklinkTitlesInDocument(window.document);
+				this.scheduleBacklinkTitleRefresh();
+			}),
+		);
+
+		this.registerEvent(
+			this.app.workspace.on("window-close", (_workspaceWindow, window) => {
+				this.backlinkTitleObservers.get(window.document)?.disconnect();
+				this.backlinkTitleObservers.delete(window.document);
+				for (const titleElement of this.decoratedBacklinkTitles.keys()) {
+					if (titleElement.ownerDocument === window.document) {
+						this.decoratedBacklinkTitles.delete(titleElement);
+					}
+				}
+			}),
+		);
 	}
 
 	sneakyTabRenamer(app) {
@@ -4035,6 +4345,7 @@ export default class MyPlugin extends Plugin {
 	onunload() {
 		console.log("gonext - onunload()");
 		this.restoreNativeLinkSuggestionSort?.();
+		this.stopBacklinkTitleDecorator();
 		for (const timer of this.headingAliasTimers.values()) {
 			window.clearTimeout(timer);
 		}
