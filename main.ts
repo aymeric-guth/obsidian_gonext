@@ -2673,6 +2673,17 @@ export default class MyPlugin extends Plugin {
 		);
 
 		this.addCommand({
+			id: "open-todays-daily",
+			name: "Open Today's Daily",
+			// @ts-ignore
+			callback: () => {
+				const now = new Date();
+				const nowIso = now.toISOString().slice(0, 10);
+				this.loadActionNamed(nowIso);
+			},
+		});
+
+		this.addCommand({
 			id: "find-omega-notes",
 			name: "Find Omega Notes",
 			callback: async () => {
