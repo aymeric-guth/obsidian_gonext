@@ -46,6 +46,101 @@ interface DatedNote {
 	cache: CachedMetadata;
 }
 
+class UUID {
+	public _uuid: string;
+	constructor(candidate) {
+		Assert.True(
+			Helper.isUUID(candidate),
+			`candidate: ${candidate} is not a valid UUID`,
+		);
+
+		this._uuid = candidate;
+	}
+}
+
+class File {
+	public f: TFile;
+	public path: string;
+
+	constructor(f: TFile) {
+		Assert.True(f !== undefined, "'f' must be defined");
+		this.f = f;
+		this.path = this.f.path;
+	}
+}
+
+class FileMD extends File {
+	public cache: CachedMetadata;
+	public type: string;
+	public name: string;
+	private _uuid: UUID;
+	public uuid: string;
+	public createdAt: Date;
+	public inlinks: [string] = [];
+	public outlinks: [string] = [];
+
+	constructor(f: TFile, cache: CachedMetadata) {
+		super(f);
+
+		const parent = this.f.parent;
+		Assert.True(parent !== undefined, "'parent' must be defined");
+
+		Assert.True(
+			f.extension === "md",
+			`file must be MD\nGot f: '${this.path}'`,
+		);
+
+		Assert.True(cache !== undefined, "'cache' must be defined");
+		this.cache = cache;
+
+		this.type = parent.name;
+		Assert.True(
+			["Actions", "Notes", "Verbatim"].contains(this.type),
+			`f: ${this.path} type: ${this.type} not supported`,
+		);
+
+		this._uuid = new UUID(f.basename);
+		this.uuid = this._uuid._uuid;
+		this.name = this.getResourceName(cache);
+
+		const frontmatter = this.cache.frontmatter;
+		const ctime = this.f.stat.ctime;
+		if (
+			this.cache.frontmatter === undefined ||
+			this.cache.frontmatter.created_at === undefined
+		) {
+			this.createdAt = new Date(ctime);
+		} else {
+			const raw = frontmatter.created_at;
+			let dt = undefined;
+			try {
+				dt = new Date(raw);
+			} catch {
+				dt = new Date(ctime);
+			}
+			this.createdAt = dt;
+		}
+	}
+
+	getResourceName(cache: CachedMetadata): string {
+		if (
+			cache.headings === undefined ||
+			cache.headings.length === 0 ||
+			cache.headings[0].level !== 1
+		) {
+			return cache.frontmatter.uuid;
+		}
+
+		return cache.headings[0].heading;
+	}
+}
+
+class FileNMD extends File {
+	constructor(f: TFile) {
+		super(f);
+	}
+}
+
 interface GepetoLogEntry {
 	headline: string;
 	file: TFile;
@@ -861,6 +956,7 @@ export default class MyPlugin extends Plugin {
 	api: any;
 	vaultContent: TFile[] = [];
 	vaultContentDict: { [id: string]: [TFile, CachedMetadata] } = {};
+	fileMDInventory: { [id: string]: File } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -2968,7 +3064,7 @@ export default class MyPlugin extends Plugin {
 				"objectives",
 				"ops",
 			].contains(section),
-			`section: ${section} not in allowed sections`,
+			`section: "${section}" not in allowed sections`,
 		);
 
 		const uuid = file.basename;
@@ -2993,6 +3089,27 @@ export default class MyPlugin extends Plugin {
 		editor.setCursor(cursor);
 		editor.scrollIntoView({ from: cursor, to: cursor }, true);
 		editor.focus();
+	}
+
+	onCacheChangeHandle(file: TFile, _: string, cache: CachedMetadata) {
+		let filemd = undefined;
+		try {
+			filemd = new FileMD(file, cache);
+			const uuid = filemd._uuid;
+			this.fileMDInventory[uuid] = filemd;
+			this.vaultContentDict[uuid] = [file, cache];
+		} catch {}
+	}
+
+	onFileChangeHandle(file: TFile, _: string, cache: CachedMetadata) {
+		console.log(`onFileChangeHandle`);
+		let filemd = undefined;
+		try {
+			filemd = new FileMD(file, cache);
+			const uuid = filemd._uuid;
+			this.fileMDInventory[uuid] = filemd;
+			this.vaultContentDict[uuid] = [file, cache];
+		} catch {}
 	}
 
 	async reconcileAllHeadingAliases(): Promise<void> {
@@ -4249,14 +4366,20 @@ export default class MyPlugin extends Plugin {
 			this.startBacklinkTitleDecorator();
 
 			for (const f of this.app.vault.getFiles()) {
-				const uuid = f.basename;
-				if (!Helper.isUUID(uuid)) {
+				if (f.extension !== "md") {
 					continue;
 				}
 
 				const cache = this.app.metadataCache.getFileCache(f);
+				let filemd;
+				try {
+					filemd = new FileMD(f, cache);
+				} catch {
+					continue;
+				}
 
-				this.vaultContentDict[uuid] = [f, cache];
+				this.vaultContentDict[f.basename] = [f, cache];
+				this.fileMDInventory[filemd.uuid._uuid] = filemd;
 			}
 
 			this.reconcileAllHeadingAliases().catch((error) => {
@@ -4264,14 +4387,8 @@ export default class MyPlugin extends Plugin {
 			});
 		});
 
-		this.app.metadataCache.on(
-			"changed",
-			(file: TFile, data: string, cache: CachedMetadata) => {
-				const uuid = file.basename;
-				if (Helper.isUUID(uuid)) {
-					this.vaultContentDict[uuid] = file;
-				}
-			},
+		this.registerEvent(
+			this.app.metadataCache.on("changed", this.onCacheChangeHandle),
 		);
 
 		this.registerEvent(
@@ -4290,6 +4407,47 @@ export default class MyPlugin extends Plugin {
 					this.queueHeadingAliasSync(file);
 				}
 			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("create", (file: TAbstractFile) => {
+				// trigger un metadataCache.on modified
+				// console.log("vault.on - create");
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("modify", (file: TAbstractFile) => {
+				// trigger un metadataCache.on modified
+				// console.log("vault.on - modify");
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("delete", (file: TAbstractFile) => {
+				let uuid = undefined;
+				if (file.extension != "md") {
+					return;
+				}
+				try {
+					uuid = new UUID(file.basename);
+				} catch {
+					return;
+				}
+
+				delete this.fileMDInventory[uuid._uuid];
+				delete this.vaultContentDict[uuid._uuid];
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on(
+				"rename",
+				(file: TAbstractFile, oldPath: string) => {
+					// trigger un metadataCache.on modified
+					// console.log("vault.on - rename");
+				},
+			),
 		);
 
 		this.registerEvent(
