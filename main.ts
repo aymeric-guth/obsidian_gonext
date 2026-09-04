@@ -860,14 +860,14 @@ export default class MyPlugin extends Plugin {
 	taskInStatusBar: HTMLElement;
 	api: any;
 	vaultContent: TFile[] = [];
-	vaultContentDict: { [id: string]: TFile } = {};
+	vaultContentDict: { [id: string]: [TFile, CachedMetadata] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
 	restoreNativeLinkSuggestionSort: (() => void) | undefined;
+	restoreNativeSplitRightCommand: (() => void) | undefined;
 	backlinkTitleObservers: Map<Document, MutationObserver> = new Map();
-	decoratedBacklinkTitles: Map<Element, DecoratedBacklinkTitle> =
-		new Map();
+	decoratedBacklinkTitles: Map<Element, DecoratedBacklinkTitle> = new Map();
 	backlinkTitleRefreshFrame: number | undefined;
 	backlinkTitleDecoratorEnabled = false;
 
@@ -949,7 +949,8 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getFileFromUUID(_id: string): TFile {
-		return this.vaultContentDict[_id];
+		const [f, _] = this.vaultContentDict[_id];
+		return f;
 	}
 
 	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
@@ -1048,12 +1049,8 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
-		const f = this.vaultContentDict[_id];
-		if (f === undefined) {
-			return undefined;
-		}
-
-		return this.app.metadataCache.getFileCache(f);
+		const [_, cache] = this.vaultContentDict[_id];
+		return cache;
 	}
 
 	getIndexLinkEntries(): IndexLinkEntry[] | null {
@@ -2700,6 +2697,124 @@ export default class MyPlugin extends Plugin {
 		};
 	}
 
+	getRootPaneGroups(): any[] {
+		const groups = [];
+		this.app.workspace.iterateRootLeaves((leaf) => {
+			// WorkspaceLeaf.parent is the tab group (pane), but is not exposed
+			// in Obsidian's public type definitions.
+			const group = (leaf as any).parent;
+			if (group !== undefined && !groups.includes(group)) {
+				groups.push(group);
+			}
+		});
+		return groups;
+	}
+
+	getSelectedLeafInPane(group: any): any | null {
+		const children = Array.isArray(group?.children) ? group.children : [];
+		const currentTab = group?.currentTab;
+		if (
+			typeof currentTab === "number" &&
+			currentTab >= 0 &&
+			currentTab < children.length
+		) {
+			return children[currentTab];
+		}
+
+		return this.app.workspace.getMostRecentLeaf(group);
+	}
+
+	focusOppositeRootPane(): boolean {
+		const groups = this.getRootPaneGroups();
+		if (groups.length < 2) {
+			return false;
+		}
+
+		const currentLeaf =
+			this.app.workspace.getMostRecentLeaf(
+				this.app.workspace.rootSplit,
+			) ?? this.app.workspace.getLeaf();
+		const currentGroup = (currentLeaf as any).parent;
+		const currentIndex = groups.indexOf(currentGroup);
+		const targetGroup =
+			currentIndex === -1
+				? groups[0]
+				: groups[(currentIndex + 1) % groups.length];
+		const targetLeaf = this.getSelectedLeafInPane(targetGroup);
+		if (targetLeaf === null) {
+			return false;
+		}
+
+		this.app.workspace.setActiveLeaf(targetLeaf, { focus: true });
+		return true;
+	}
+
+	patchNativeSplitRightCommand(): void {
+		if (this.restoreNativeSplitRightCommand !== undefined) {
+			return;
+		}
+
+		const command = (this.app as any).commands?.commands?.[
+			"workspace:split-vertical"
+		];
+		if (command === undefined) {
+			console.warn("Unable to find the native Split right command");
+			return;
+		}
+
+		const originalCallback = command.callback;
+		const originalCheckCallback = command.checkCallback;
+		const plugin = this;
+		let patchedCallback = undefined;
+		let patchedCheckCallback = undefined;
+
+		if (typeof originalCallback === "function") {
+			patchedCallback = function (...args: any[]) {
+				if (plugin.focusOppositeRootPane()) {
+					return;
+				}
+				return originalCallback.apply(this, args);
+			};
+			command.callback = patchedCallback;
+		}
+
+		if (typeof originalCheckCallback === "function") {
+			patchedCheckCallback = function (
+				checking: boolean,
+				...args: any[]
+			) {
+				if (plugin.getRootPaneGroups().length >= 2) {
+					if (!checking) {
+						plugin.focusOppositeRootPane();
+					}
+					return true;
+				}
+				return originalCheckCallback.apply(this, [checking, ...args]);
+			};
+			command.checkCallback = patchedCheckCallback;
+		}
+
+		if (
+			patchedCallback === undefined &&
+			patchedCheckCallback === undefined
+		) {
+			console.warn(
+				"Native Split right command has no supported callback",
+			);
+			return;
+		}
+
+		this.restoreNativeSplitRightCommand = () => {
+			if (command.callback === patchedCallback) {
+				command.callback = originalCallback;
+			}
+			if (command.checkCallback === patchedCheckCallback) {
+				command.checkCallback = originalCheckCallback;
+			}
+			this.restoreNativeSplitRightCommand = undefined;
+		};
+	}
+
 	getNextHeadingAliases(
 		existingAliases: string[],
 		previousManagedAlias: string | undefined,
@@ -2839,6 +2954,45 @@ export default class MyPlugin extends Plugin {
 				});
 		}, delay);
 		this.headingAliasTimers.set(path, timer);
+	}
+
+	locateSection(file: TFile, section: string) {
+		Assert.True(
+			[
+				"content",
+				"refs",
+				"index",
+				"resources",
+				"logs",
+				"tasks",
+				"objectives",
+				"ops",
+			].contains(section),
+			`section: ${section} not in allowed sections`,
+		);
+
+		const uuid = file.basename;
+		const cache = this.getFileCacheFromUUID(uuid);
+		if (cache === undefined) {
+			console.warn(`Cache not available for ${uuid}`);
+			return;
+		}
+
+		for (const heading of cache.headings) {
+			if (
+				heading.level === 2 &&
+				heading.heading.toLowerCase() === section
+			) {
+				return heading.position.start;
+			}
+		}
+	}
+
+	moveCursorTo(editor, offset) {
+		const cursor = { line: offset.line, ch: offset.col };
+		editor.setCursor(cursor);
+		editor.scrollIntoView({ from: cursor, to: cursor }, true);
+		editor.focus();
 	}
 
 	async reconcileAllHeadingAliases(): Promise<void> {
@@ -3675,6 +3829,90 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "goto-section-1",
+			name: "Goto Section 1",
+			// @ts-ignore
+			callback: async () => {
+				const leaf = this.app.workspace.getLeaf();
+				return this.gotoSectionGeneric(leaf, {
+					notes: "content",
+					verbatim: "content",
+					actions: "objectives",
+				});
+			},
+		});
+
+		this.addCommand({
+			id: "goto-section-2",
+			name: "Goto Section 2",
+			// @ts-ignore
+			callback: async () => {
+				const leaf = this.app.workspace.getLeaf();
+				return this.gotoSectionGeneric(leaf, {
+					notes: "index",
+					verbatim: "index",
+					actions: "logs",
+				});
+			},
+		});
+
+		this.addCommand({
+			id: "goto-section-3",
+			name: "Goto Section 3",
+			// @ts-ignore
+			callback: async () => {
+				const leaf = this.app.workspace.getLeaf();
+				return this.gotoSectionGeneric(leaf, {
+					notes: "refs",
+					verbatim: "refs",
+					actions: "resources",
+				});
+			},
+		});
+
+		this.addCommand({
+			id: "goto-section-4",
+			name: "Goto Section 4",
+			// @ts-ignore
+			callback: async () => {
+				const leaf = this.app.workspace.getLeaf();
+				return this.gotoSectionGeneric(leaf, {
+					notes: "ops",
+					actions: "tasks",
+				});
+			},
+		});
+
+		this.addCommand({
+			id: "goto-topic",
+			name: "Goto Topic",
+			// @ts-ignore
+			callback: async () => {
+				const leaf = this.app.workspace.getLeaf();
+				const view = leaf.view;
+				const editor = view.editor;
+				const file = this.getFileFromLeaf(leaf);
+				const parentName = file.parent.name;
+				const uuid = file.basename;
+				const cache = this.getFileCacheFromUUID(uuid);
+				if (cache === undefined) {
+					console.warn(`Cache not available for ${uuid}`);
+					return;
+				}
+
+				const candidates = [];
+				for (const heading of cache.headings) {
+					if (heading.level === 3) {
+						candidates.push(heading);
+					}
+				}
+
+				new Notice("Note implemented");
+				return;
+			},
+		});
+
+		this.addCommand({
 			id: "open-index",
 			name: "Open Index",
 			// @ts-ignore
@@ -3695,9 +3933,14 @@ export default class MyPlugin extends Plugin {
 			name: "Open Journal",
 			// @ts-ignore
 			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/a66c1ed1-3022-4197-9ade-152b138813d9.md",
-				);
+				const revisions = this.findLastRevisionOf("journal");
+				if (revisions === undefined && revisions.length === 0) {
+					new Notice("No Journal found");
+					return;
+				}
+				const journal = revisions[0];
+
+				this.openViewInNewTabIfNotOpened(journal[0].path);
 			},
 		});
 
@@ -3706,9 +3949,14 @@ export default class MyPlugin extends Plugin {
 			name: "Open Planning",
 			// @ts-ignore
 			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/db5a4532-9025-404b-84ab-85e571884e2d.md",
-				);
+				const revisions = this.findLastRevisionOf("planning");
+				if (revisions === undefined && revisions.length === 0) {
+					new Notice("No Planning found");
+					return;
+				}
+				const journal = revisions[0];
+
+				this.openViewInNewTabIfNotOpened(journal[0].path);
 			},
 		});
 
@@ -3997,14 +4245,18 @@ export default class MyPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			console.log("workspace - layout-ready");
 			this.patchNativeLinkSuggestionSort();
+			this.patchNativeSplitRightCommand();
 			this.startBacklinkTitleDecorator();
+
 			for (const f of this.app.vault.getFiles()) {
 				const uuid = f.basename;
 				if (!Helper.isUUID(uuid)) {
 					continue;
 				}
 
-				this.vaultContentDict[uuid] = f;
+				const cache = this.app.metadataCache.getFileCache(f);
+
+				this.vaultContentDict[uuid] = [f, cache];
 			}
 
 			this.reconcileAllHeadingAliases().catch((error) => {
@@ -4157,15 +4409,20 @@ export default class MyPlugin extends Plugin {
 		);
 
 		this.registerEvent(
-			this.app.workspace.on("window-close", (_workspaceWindow, window) => {
-				this.backlinkTitleObservers.get(window.document)?.disconnect();
-				this.backlinkTitleObservers.delete(window.document);
-				for (const titleElement of this.decoratedBacklinkTitles.keys()) {
-					if (titleElement.ownerDocument === window.document) {
-						this.decoratedBacklinkTitles.delete(titleElement);
+			this.app.workspace.on(
+				"window-close",
+				(_workspaceWindow, window) => {
+					this.backlinkTitleObservers
+						.get(window.document)
+						?.disconnect();
+					this.backlinkTitleObservers.delete(window.document);
+					for (const titleElement of this.decoratedBacklinkTitles.keys()) {
+						if (titleElement.ownerDocument === window.document) {
+							this.decoratedBacklinkTitles.delete(titleElement);
+						}
 					}
-				}
-			}),
+				},
+			),
 		);
 	}
 
@@ -4342,8 +4599,36 @@ export default class MyPlugin extends Plugin {
 		return this.loadResourceNamed(name, Paths.Notes);
 	}
 
+	gotoSectionGeneric(leaf, section) {
+		const view = leaf.view;
+		const editor = view.editor;
+		const file = this.getFileFromLeaf(leaf);
+		const parentName = file.parent.name;
+		let offset = undefined;
+
+		if (parentName === "Notes") {
+			offset = this.locateSection(file, section.notes);
+		} else if (parentName === "Verbatim") {
+			offset = this.locateSection(file, section.verbatim);
+		} else if (parentName === "Actions") {
+			offset = this.locateSection(file, section.actions);
+		} else {
+			console.warn(`Unsuported type: ${parentName}`);
+			return;
+		}
+
+		if (offset === undefined) {
+			return;
+		}
+
+		offset.col = 0;
+
+		this.moveCursorTo(editor, offset);
+	}
+
 	onunload() {
 		console.log("gonext - onunload()");
+		this.restoreNativeSplitRightCommand?.();
 		this.restoreNativeLinkSuggestionSort?.();
 		this.stopBacklinkTitleDecorator();
 		for (const timer of this.headingAliasTimers.values()) {
