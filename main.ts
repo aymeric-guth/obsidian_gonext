@@ -32,6 +32,22 @@ const LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS = new Set<string>([
 	// Add node UUIDs here.
 ]);
 
+const dayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const monthShort = [
+	"Jan",
+	"Feb",
+	"Mar",
+	"Apr",
+	"May",
+	"Jun",
+	"Jul",
+	"Aug",
+	"Sep",
+	"Oct",
+	"Nov",
+	"Dec",
+];
+
 interface IndexLinkEntry {
 	target: string;
 	alias: string;
@@ -117,11 +133,37 @@ class FileMD {
 			}
 			this.createdAt = dt;
 		}
+	}
 
+	getSubtype(): string {
 		if (this.type === "Actions") {
-      if
+			if (Helper.isDateDay(this.name)) {
+				return "planning entry";
+			} else if (Helper.isDateWeek(this.name)) {
+				return "action week";
+			} else if (Helper.isDateMonth(this.name)) {
+				return "action month";
+			} else if (Helper.isDateYear(this.name)) {
+				return "action year";
+			} else {
+				return "action";
+			}
 		} else if (this.type === "Notes") {
+			if (Helper.isDateDay(this.name)) {
+				return "log entry";
+			} else if (Helper.isDateWeek(this.name)) {
+				return "note week";
+			} else if (Helper.isDateMonth(this.name)) {
+				return "note month";
+			} else if (Helper.isDateYear(this.name)) {
+				return "note year";
+			} else {
+				return "note";
+			}
 		} else if (this.type === "Verbatims") {
+			return "verbatim";
+		} else {
+			Assert.True(true, `Not implemented for type: ${this.type}`);
 		}
 	}
 
@@ -672,22 +714,6 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
 	}
 }
 
-const dayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const monthShort = [
-	"Jan",
-	"Feb",
-	"Mar",
-	"Apr",
-	"May",
-	"Jun",
-	"Jul",
-	"Aug",
-	"Sep",
-	"Oct",
-	"Nov",
-	"Dec",
-];
-
 // Remember to rename these classes and interfaces!
 interface MyPluginSettings {
 	mySetting: string;
@@ -715,6 +741,7 @@ export default class MyPlugin extends Plugin {
 		Notes: {},
 		Verbatims: {},
 	};
+	revisionsInventory: { [name: string]: [FileMD] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -832,6 +859,17 @@ export default class MyPlugin extends Plugin {
 		return filemd.cache;
 	}
 
+	deleteFileMDFromUUID(_id: string): void {
+		Assert.True(
+			!Helper.isNil(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileMDFromUUID`,
+		);
+
+		const filemd = this.getFileMDFromUUID(_id);
+		delete this.fileMDInventory[filemd.uuid];
+		delete this.fileMDByTypeInventory[filemd.type][filemd.uuid];
+	}
+
 	getFileMDFromUUID(_id: string): FileMD {
 		Assert.True(
 			!Helper.isNil(_id) && Helper.isUUID(_id),
@@ -894,8 +932,22 @@ export default class MyPlugin extends Plugin {
 			`pre-conditions failed for setfFileMD`,
 		);
 
-		this.fileMDInventory[filemd.uuid] = filemd;
-		this.fileMDByTypeInventory[filemd.type][filemd.uuid] = filemd;
+		const uuid = filemd.uuid;
+		const name = filemd.name;
+		this.fileMDInventory[uuid] = filemd;
+		this.fileMDByTypeInventory[filemd.type][uuid] = filemd;
+		if (Helper.isDate(name)) {
+			// # 2026, #2026-01, #2026-w01, #2026-01-01
+			// # 2026: (#2026-01, # 2026-w01, #2026-01-01)
+			// # 2026-01: (#2026-01-01)
+			// # 2026-w01: (#2026-01-01)
+		} else {
+			if (Helper.isNil(this.revisionsInventory[name])) {
+				this.revisionsInventory[name] = [filemd];
+			} else {
+				this.revisionsInventory[name].push(filemd);
+			}
+		}
 	}
 
 	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
@@ -1036,7 +1088,7 @@ export default class MyPlugin extends Plugin {
 				continue;
 			}
 
-			if (Helper.isDate(name)) {
+			if (Helper.isDateDay(name)) {
 				continue;
 			}
 
@@ -1120,7 +1172,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const name = this.getResourceName(cache);
-			if (Helper.isDate(name)) {
+			if (Helper.isDateDay(name)) {
 				continue;
 			}
 
@@ -1374,7 +1426,7 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		if (parent !== Paths.Actions && parent !== Paths.Notes) {
+		if (parent !== "Actions" && parent !== "Notes") {
 			new Notice(`Unsuported type: ${parent}`);
 			return;
 		}
@@ -1387,7 +1439,7 @@ export default class MyPlugin extends Plugin {
 
 		let _closestUuid = undefined;
 
-		if (Helper.isDate(name)) {
+		if (Helper.isDateDay(name)) {
 			const dtIn = new Date(name);
 			let dtOut = undefined;
 
@@ -1399,7 +1451,7 @@ export default class MyPlugin extends Plugin {
 
 			let fLog = undefined;
 			let cacheLog = undefined;
-			if (parent === Paths.Actions) {
+			if (parent === "Actions") {
 				[fLog, cacheLog] = this.findPlanningEntryByDate(
 					dtOut.toISOString().substring(0, 10),
 				);
@@ -1417,7 +1469,7 @@ export default class MyPlugin extends Plugin {
 			}
 			_closestUuid = fLog.basename;
 		} else {
-			if (parent === Paths.Actions) {
+			if (parent === "Actions") {
 				new Notice(
 					`Revision is not supported for missions and operations`,
 				);
@@ -1518,7 +1570,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const headline = this.getResourceName(cache);
-			if (Helper.isDate(headline)) {
+			if (Helper.isDateDay(headline)) {
 				continue;
 			}
 
@@ -1588,7 +1640,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const headline = this.getResourceName(cache);
-			if (!Helper.isDate(headline)) {
+			if (!Helper.isDateDay(headline)) {
 				continue;
 			}
 
@@ -1663,7 +1715,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const headline = this.getResourceName(cache);
-			if (!Helper.isDate(headline)) {
+			if (!Helper.isDateDay(headline)) {
 				continue;
 			}
 
@@ -1705,7 +1757,7 @@ export default class MyPlugin extends Plugin {
 			view === null ||
 			!(actionFile instanceof TFile) ||
 			actionFile.extension !== "md" ||
-			!actionFile.path.startsWith(`${Paths.Actions}/`)
+			!actionFile.path.startsWith("Actions/")
 		) {
 			new Notice(
 				"This command must be run from a Markdown action under Actions/",
@@ -1798,7 +1850,7 @@ export default class MyPlugin extends Plugin {
 		if (parsed === null) {
 			return undefined;
 		}
-		if (parsed.alias !== undefined && Helper.isDate(parsed.alias)) {
+		if (parsed.alias !== undefined && Helper.isDateDay(parsed.alias)) {
 			return parsed.alias;
 		}
 
@@ -1816,7 +1868,7 @@ export default class MyPlugin extends Plugin {
 			cache === null || cache === undefined
 				? undefined
 				: this.getFirstHeadingAlias(cache);
-		return date !== undefined && Helper.isDate(date) ? date : undefined;
+		return date !== undefined && Helper.isDateDay(date) ? date : undefined;
 	}
 
 	updateNodeLogs(
@@ -1987,7 +2039,7 @@ export default class MyPlugin extends Plugin {
 
 	async generateTopicIndex(startDate: string, topic: string): Promise<TFile> {
 		Assert.True(
-			Helper.isDate(startDate),
+			Helper.isDateDay(startDate),
 			`Expected date format yyyy-mm-dd, got: ${startDate}`,
 		);
 
@@ -2025,7 +2077,7 @@ export default class MyPlugin extends Plugin {
 		const datedNotes: DatedNote[] = [];
 		const notes = this.app.vault
 			.getMarkdownFiles()
-			.filter((file) => file.path.startsWith(`${Paths.Notes}/`));
+			.filter((file) => file.path.startsWith("Notes/"));
 
 		for (const file of notes) {
 			const cache = this.app.metadataCache.getFileCache(file);
@@ -2037,7 +2089,7 @@ export default class MyPlugin extends Plugin {
 			const date = this.getFirstHeadingAlias(cache);
 			if (
 				date === undefined ||
-				!Helper.isDate(date) ||
+				!Helper.isDateDay(date) ||
 				!predicate(date)
 			) {
 				continue;
@@ -2054,17 +2106,16 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getLogEntryDate(file: TFile, markdown: string): string | undefined {
-		if (
-			file.extension !== "md" ||
-			!file.path.startsWith(`${Paths.Notes}/`)
-		) {
+		if (file.extension !== "md" || !file.path.startsWith("Notes/")) {
 			return undefined;
 		}
 
 		const title = getMarkdownHeadings(markdown).find(
 			(heading) => heading.level === 1,
 		)?.heading;
-		return title !== undefined && Helper.isDate(title) ? title : undefined;
+		return title !== undefined && Helper.isDateDay(title)
+			? title
+			: undefined;
 	}
 
 	isLogEntry(file: TFile, markdown: string): boolean {
@@ -2085,7 +2136,7 @@ export default class MyPlugin extends Plugin {
 		const createdAt = new Date().toISOString();
 		const uuid = uuidv4();
 		const heading = name ?? "";
-		const path = `${Paths.Notes}/${uuid}.md`;
+		const path = `Notes/${uuid}.md`;
 		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n`;
 		return this.app.vault.create(path, data);
 	}
@@ -2094,7 +2145,7 @@ export default class MyPlugin extends Plugin {
 		const createdAt = new Date().toISOString();
 		const uuid = uuidv4();
 		const heading = name ?? "";
-		const path = `${Paths.Notes}/${uuid}.md`;
+		const path = `Notes/${uuid}.md`;
 		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP   \n- FNMT\n- FNNT\n- LAT  \n- WUT  \n- TST  \n- BT   \n- ETFA \n`;
 		return this.app.vault.create(path, data);
 	}
@@ -3017,7 +3068,7 @@ export default class MyPlugin extends Plugin {
 
 					const name = this.getResourceName(cache);
 					// ignoring logs at this point
-					if (Helper.isDate(name)) {
+					if (Helper.isDateDay(name)) {
 						continue;
 					}
 
@@ -3225,7 +3276,7 @@ export default class MyPlugin extends Plugin {
 
 				if (
 					file.extension !== "md" ||
-					!file.path.startsWith(`${Paths.Actions}/`)
+					!file.path.startsWith("Actions/")
 				) {
 					new Notice(
 						"This command must be run from a Markdown file under Actions/",
@@ -3245,7 +3296,7 @@ export default class MyPlugin extends Plugin {
 					);
 					return;
 				}
-				if (!Helper.isDate(dateHeading.heading)) {
+				if (!Helper.isDateDay(dateHeading.heading)) {
 					new Notice(
 						`Expected format yyyy-mm-dd, got: ${dateHeading.heading}`,
 					);
@@ -3365,29 +3416,27 @@ export default class MyPlugin extends Plugin {
 				}
 
 				if (parent === "Verbatims") {
-					if (!(await adapter.exists(`${Paths.Assets}/${uuid}/`))) {
-						await this.app.vault.adapter.mkdir(
-							`${Paths.Assets}/${uuid}/`,
-						);
+					if (!(await adapter.exists(`Assets/${uuid}/`))) {
+						await this.app.vault.adapter.mkdir(`Assets/${uuid}/`);
 					}
-					const assetPath = `${vaultDir}/${Paths.Assets}/${uuid}/`;
+					const assetPath = `${vaultDir}/Assets/${uuid}/`;
 					const { shell } = require("electron");
 					shell.showItemInFolder(assetPath);
-				} else if (parent === Paths.Actions) {
-					const _uuid = this.findResourceNamed(name, Paths.Notes);
+				} else if (parent === "Actions") {
+					const _uuid = this.findResourceNamed(name, "Notes");
 					if (_uuid !== "") {
 						await leaf.openFile(this.getFileFromUUID(_uuid));
 					} else {
 						new Notice(`No Log Entry for: ${name}`);
 					}
-				} else if (parent === Paths.Notes) {
-					const _uuid = this.findResourceNamed(name, Paths.Actions);
+				} else if (parent === "Notes") {
+					const _uuid = this.findResourceNamed(name, "Actions");
 					if (_uuid !== "") {
 						await leaf.openFile(this.getFileFromUUID(_uuid));
 					} else {
 						new Notice(`No Action for: ${name}`);
 					}
-				} else if (parent !== Paths.Actions && parent !== Paths.Notes) {
+				} else if (parent !== "Actions" && parent !== "Notes") {
 					new Notice(`Unsuported type: ${parent}`);
 				}
 			},
@@ -4108,11 +4157,7 @@ export default class MyPlugin extends Plugin {
 			this.patchNativeSplitRightCommand();
 			this.startBacklinkTitleDecorator();
 
-			for (const f of this.app.vault.getFiles()) {
-				if (f.extension !== "md") {
-					continue;
-				}
-
+			for (const f of this.app.vault.getMarkdownFiles()) {
 				const cache = this.app.metadataCache.getFileCache(f);
 				let filemd;
 				try {
@@ -4129,7 +4174,6 @@ export default class MyPlugin extends Plugin {
 			});
 
 			Logging.timeDeltaReport(dtin);
-			console.log(this.fileMDByTypeInventory);
 		});
 
 		this.registerEvent(
@@ -4137,7 +4181,7 @@ export default class MyPlugin extends Plugin {
 				"changed",
 				(file: TFile, _: string, cache: CachedMetadata) => {
 					const filemd = new FileMD(file, cache);
-					this.fileMDInventory[filemd.uuid] = filemd;
+					this.setFileMD(filemd);
 				},
 			),
 		);
@@ -4180,13 +4224,14 @@ export default class MyPlugin extends Plugin {
 				if (file.extension != "md") {
 					return;
 				}
+
 				try {
 					uuid = new UUID(file.basename);
 				} catch {
 					return;
 				}
 
-				delete this.fileMDInventory[uuid._uuid];
+				this.deleteFileMDFromUUID(uuid._uuid);
 			}),
 		);
 
@@ -4364,7 +4409,7 @@ export default class MyPlugin extends Plugin {
 			if (filemd.type === "Actions") {
 				if (text === undefined) {
 					text = `(A) ${filemd.uuid} `;
-				} else if (Helper.isDate(text)) {
+				} else if (Helper.isDateDay(text)) {
 					const dt = new Date(text);
 					text = `(A) ${dayShort[dt.getDay()]}.${dt.getDate()} ${monthShort[dt.getMonth()]}`;
 				}
@@ -4497,11 +4542,11 @@ export default class MyPlugin extends Plugin {
 	}
 
 	loadActionNamed(name: string): boolean {
-		return this.loadResourceNamed(name, Paths.Actions);
+		return this.loadResourceNamed(name, "Actions");
 	}
 
 	loadNoteNamed(name: string): boolean {
-		return this.loadResourceNamed(name, Paths.Notes);
+		return this.loadResourceNamed(name, "Notes");
 	}
 
 	gotoSectionGeneric(leaf, section) {
@@ -4592,7 +4637,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const headline = this.getResourceName(cache);
-			if (Helper.isDate(headline)) {
+			if (Helper.isDateDay(headline)) {
 				continue;
 			}
 
@@ -4642,7 +4687,7 @@ export default class MyPlugin extends Plugin {
 			data: "",
 		};
 
-		note.path = `${Paths.Actions}/${note.uuid}.md`;
+		note.path = `Actions/${note.uuid}.md`;
 		note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# \n## content`;
 
 		const file = await this.app.vault.create(note.path, note.data);
@@ -4722,7 +4767,7 @@ export const Logging = {
 		console.log(`[${functionName}]`, ...values);
 	},
 
-	timeDeltaReport(dtin: Date, dtout: Date, ...values) {
+	timeDeltaReport(dtin: Date, dtout?: Date, ...values) {
 		if (dtout === undefined) {
 			dtout = new Date();
 		}
@@ -4797,37 +4842,60 @@ export const Helper = {
 		return val.length === 36;
 	},
 
-	isDate(val: string): boolean {
+	isDateDay(val: string): boolean {
 		if (typeof val !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
 			return false;
 		}
 
-		const dt = new Date(`${val}T00:00:00.000Z`);
-		return (
-			!Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === val
-		);
-	},
-
-	isDateDay(val: string): boolean {
-		if (typeof val !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
-			return false;
-		} 
-
-    return true;
+		return true;
 	},
 
 	isDateWeek(val: string): boolean {
-    return false;
+		if (typeof val !== "string") {
+			return false;
+		}
+
+		const match = /^(\d{4})-w(0[1-9]|[1-4]\d|5[0-3])$/.exec(val);
+		if (match === null) {
+			return false;
+		}
+
+		const week = Number(match[2]);
+		if (week <= 52) {
+			return true;
+		}
+
+		const year = Number(match[1]);
+		const isLeapYear =
+			year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+		const januaryFirst = new Date(0);
+		januaryFirst.setUTCFullYear(year, 0, 1);
+		januaryFirst.setUTCHours(0, 0, 0, 0);
+		const januaryFirstDay = januaryFirst.getUTCDay();
+
+		return januaryFirstDay === 4 || (januaryFirstDay === 3 && isLeapYear);
 	},
 
 	isDateMonth(val: string): boolean {
-    return false;
+		if (typeof val !== "string") {
+			return false;
+		}
+
+		return /^\d{4}-(0[1-9]|1[0-2])$/.test(val);
 	},
 
 	isDateYear(val: string): boolean {
-    return false;
+		return typeof val === "string" && /^\d{4}$/.test(val);
 	},
 
+	isDate(val: string): boolean {
+		return (
+			Helper.isDateDay(val) ||
+			Helper.isDateWeek(val) ||
+			Helper.isDateMonth(val) ||
+			Helper.isDateYear(val)
+		);
+	},
 };
 
 class ValidationError extends Error {
@@ -4856,12 +4924,4 @@ export const Assert = {
 			}
 		}
 	},
-};
-
-export const Paths = {
-	Actions: "Actions",
-	Notes: "Notes",
-	Verbatims: "Verbatims",
-	Assets: "Assets",
-	Tasks: "Actions",
 };
