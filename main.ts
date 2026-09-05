@@ -569,7 +569,6 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 	constructor(
 		app: App,
 		private entries: IndexLinkEntry[],
-		private onChooseEntry?: (entry: IndexLinkEntry) => void,
 	) {
 		super(app);
 		this.setPlaceholder("Search index links...");
@@ -801,7 +800,7 @@ export default class MyPlugin extends Plugin {
 
 	getFileFromUUID(_id: string): TFile {
 		Assert.True(
-			!Helper.nilCheck(_id) && Helper.isUUID(_id),
+			!Helper.isNil(_id) && Helper.isUUID(_id),
 			`pre-conditions failed for getFileFromUUID`,
 		);
 
@@ -816,7 +815,7 @@ export default class MyPlugin extends Plugin {
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
 		Assert.True(
-			!Helper.nilCheck(_id) && Helper.isUUID(_id),
+			!Helper.isNil(_id) && Helper.isUUID(_id),
 			`pre-conditions failed for getFileCacheFromUUID`,
 		);
 
@@ -831,7 +830,7 @@ export default class MyPlugin extends Plugin {
 
 	getFileMDFromUUID(_id: string): FileMD {
 		Assert.True(
-			!Helper.nilCheck(_id) && Helper.isUUID(_id),
+			!Helper.isNil(_id) && Helper.isUUID(_id),
 			`pre-conditions failed for getFileMDFromUUID`,
 		);
 
@@ -846,8 +845,8 @@ export default class MyPlugin extends Plugin {
 
 	getFileMDFromTFile(file: TFile): FileMD {
 		Assert.True(
-			!Helper.nilCheck(file) &&
-				!Helper.nilCheck(file.basename) &&
+			!Helper.isNil(file) &&
+				!Helper.isNil(file.basename) &&
 				Helper.isUUID(file.basename),
 			`pre-conditions failed for getFileMDFromTFile`,
 		);
@@ -878,7 +877,7 @@ export default class MyPlugin extends Plugin {
 
 	setFileMD(filemd: FileMD): void {
 		Assert.True(
-			!Helper.nilCheck(filemd) && !Helper.nilCheck(filemd.uuid),
+			!Helper.isNil(filemd) && !Helper.isNil(filemd.uuid),
 			`pre-conditions failed for setfFileMD`,
 		);
 
@@ -1957,26 +1956,18 @@ export default class MyPlugin extends Plugin {
 				return;
 			}
 
-			new IndexLinkSuggestModal(
-				this.app,
-				nodes,
-				INDEX_NOTE_PATH,
-				(node) => {
-					this.linkTopicToNode(logFile, logDate, topic, node).catch(
-						(error) => {
-							console.error(
-								"Unable to link topic to node",
-								error,
-							);
-							new Notice(
-								error instanceof Error
-									? error.message
-									: "Unable to link topic to node",
-							);
-						},
-					);
-				},
-			).open();
+			new IndexLinkSuggestModal(this.app, nodes, (node) => {
+				this.linkTopicToNode(logFile, logDate, topic, node).catch(
+					(error) => {
+						console.error("Unable to link topic to node", error);
+						new Notice(
+							error instanceof Error
+								? error.message
+								: "Unable to link topic to node",
+						);
+					},
+				);
+			}).open();
 		}).open();
 	}
 
@@ -3201,11 +3192,7 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
-				new IndexLinkSuggestModal(
-					this.app,
-					entries,
-					INDEX_NOTE_PATH,
-				).open();
+				new IndexLinkSuggestModal(this.app, entries).open();
 			},
 		});
 
@@ -4007,7 +3994,7 @@ export default class MyPlugin extends Plugin {
 
 					if (text.slice(0, 7) === "Assets/") {
 						file = this.app.vault.getAbstractFileByPath(text);
-						if (Helper.nilCheck(file)) {
+						if (Helper.isNil(file)) {
 							return;
 						}
 
@@ -4732,10 +4719,6 @@ export const Logging = {
 
 export const Helper = {
 	isNil(val: any): boolean {
-		return val === undefined || val === null;
-	},
-
-	nilCheck(val: any): boolean {
 		return val === undefined || val === null;
 	},
 
