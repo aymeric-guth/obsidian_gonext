@@ -81,6 +81,7 @@ class FileMD {
 	private _uuid: UUID;
 	public uuid: string;
 	public createdAt: Date;
+	public date: Date | undefined;
 	public inlinks: [string] = [];
 	public outlinks: [string] = [];
 
@@ -741,7 +742,7 @@ export default class MyPlugin extends Plugin {
 		Notes: {},
 		Verbatims: {},
 	};
-	revisionsInventory: { [name: string]: [FileMD] } = {};
+	revisionsInventory: { [name: string]: [FileMD?] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -810,7 +811,7 @@ export default class MyPlugin extends Plugin {
 		return this.app.vault.getAbstractFileByPath(file);
 	}
 
-	getAllRevisions(): { [name: string]: [FileMD] } {
+	getAllRevisions(): { [name: string]: [FileMD?] } {
 		const revisions = {};
 		for (const name of Object.keys(this.revisionsInventory)) {
 			revisions[name] = this.revisionsInventory[name];
@@ -825,7 +826,7 @@ export default class MyPlugin extends Plugin {
 		return revisions;
 	}
 
-	getRevisionsFromName(name: string): [FileMD] {
+	getRevisionsFromName(name: string): [FileMD?] {
 		const revisions = this.revisionsInventory[name];
 		if (revisions === undefined) {
 			return [];
@@ -900,7 +901,7 @@ export default class MyPlugin extends Plugin {
 		delete this.fileMDByTypeInventory[filemd.type][filemd.uuid];
 	}
 
-	getFileMDFromUUID(_id: string): FileMD {
+	getFileMDFromUUID(_id: string): FileMD | undefined {
 		Assert.True(
 			!Helper.isNil(_id) && Helper.isUUID(_id),
 			`pre-conditions failed for getFileMDFromUUID`,
@@ -947,13 +948,18 @@ export default class MyPlugin extends Plugin {
 		return this.getFileMDFromTFile(file);
 	}
 
-	getFilesMDFromType(type: string): [FileMD] {
+	getFilesMDFromType(type: string): { [uuid: string]: FileMD } {
 		Assert.True(
 			["Actions", "Notes", "Verbatims"].contains(type),
 			"pre-conditions failed for getFilesMDFromType",
 		);
 
-		return this.fileMDByTypeInventory[type];
+		const files = this.fileMDByTypeInventory[type];
+		if (files === undefined) {
+			return {};
+		}
+
+		return files;
 	}
 
 	setFileMD(filemd: FileMD): void {
@@ -1386,122 +1392,92 @@ export default class MyPlugin extends Plugin {
 		return graph;
 	}
 
-	findClosestResource(file: TFile, next = false) {
-		// @ts-ignore
-		const uuid = file.basename;
-		const parent = file.parent.name;
-		const cache = this.getFileCacheFromUUID(uuid);
-		if (cache === undefined) {
-			console.warn(`Possible invalid frontmatter for: ${uuid}`);
+	findClosestDate(filemd: FileMD, next = false) {
+		Assert.True(
+			!Helper.isNil(filemd) && Helper.isDate(filemd.name),
+			"pre-conditions failed for findClosestDate",
+		);
+
+		if (filemd.type !== "Actions" && filemd.type !== "Notes") {
+			new Notice(`Unsuported type: ${filemd.type}`);
 			return;
 		}
 
-		if (parent !== "Actions" && parent !== "Notes") {
+		if (!Helper.isDateDay(filemd.name)) {
+			new Notice("Not implemented for formats yyyy, yyyy-mm, yyyy-wN");
+			return;
+		}
+
+		const dtOut = new Date(new Date(filemd.name));
+		dtOut.setDate(dtOut.getDate() + (next ? 1 : -1));
+		const target = dtOut.toISOString().substring(0, 10);
+
+		return filemd.type === "Actions"
+			? this.findPlanningEntryByDate(target)
+			: this.findLogEntryByDate(target);
+	}
+
+	findClosestRevision(filemd: FileMD, next = false): FileMD | undefined {
+		Assert.True(
+			!Helper.isNil(filemd) && !Helper.isDate(filemd.name),
+			"pre-conditions failed for findClosestRevision",
+		);
+
+		if (filemd.type != "Notes") {
 			new Notice(`Unsuported type: ${parent}`);
 			return;
 		}
 
-		const name = this.getResourceName(cache);
-		if (name === undefined) {
-			new Notice(`Expected format yyyy-mm-dd, got: "${name}"`);
+		const revisions = next
+			? this.findRevisions(filemd.name, false)
+			: this.findRevisions(filemd.name, true);
+
+		if (revisions.length === 1) {
+			new Notice(`Last Revision`);
 			return;
 		}
 
-		let _closestUuid = undefined;
-
-		if (Helper.isDateDay(name)) {
-			const dtIn = new Date(name);
-			let dtOut = undefined;
-
-			if (next) {
-				dtOut = new Date(dtIn.getTime() + 24 * 60 * 60 * 1000);
-			} else {
-				dtOut = new Date(dtIn.getTime() - 24 * 60 * 60 * 1000);
+		let currentPos = 0;
+		// locate current position
+		for (const revision of revisions) {
+			if (filemd.uuid === revision.uuid) {
+				break;
 			}
-
-			let fLog = undefined;
-			let cacheLog = undefined;
-			if (parent === "Actions") {
-				[fLog, cacheLog] = this.findPlanningEntryByDate(
-					dtOut.toISOString().substring(0, 10),
-				);
-			} else {
-				[fLog, cacheLog] = this.findLogEntryByDate(
-					dtOut.toISOString().substring(0, 10),
-				);
-			}
-
-			if (fLog === undefined || cacheLog === undefined) {
-				console.warn(
-					`There was a problem with date: ${name}, next day: ${dtOut.toISOString().substring(0, 10)}`,
-				);
-				return;
-			}
-			_closestUuid = fLog.basename;
-		} else {
-			if (parent === "Actions") {
-				new Notice(
-					`Revision is not supported for missions and operations`,
-				);
-				return;
-			}
-
-			let revisions = undefined;
-			if (next) {
-				revisions = this.findRevisions(name, false);
-			} else {
-				revisions = this.findRevisions(name, true);
-			}
-			Assert.True(
-				revisions !== undefined,
-				`Unexpected error, no revision found for ${name}, this should not have happened`,
-			);
-
-			if (revisions.length === 1) {
-				new Notice(`No previous revision found for: ${name}`);
-				return;
-			}
-
-			let currentPos = 0;
-			// locate current position
-			for (const [fRev, _] of revisions) {
-				if (uuid === fRev.basename) {
-					break;
-				}
-				currentPos++;
-			}
-
-			if (currentPos === revisions.length - 1) {
-				new Notice(`Already at last Revision`);
-				return;
-			}
-
-			Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
-
-			const [fTarget, _] = revisions[currentPos + 1];
-			_closestUuid = fTarget.basename;
+			currentPos++;
 		}
 
-		return _closestUuid;
+		if (currentPos === revisions.length - 1) {
+			if (next) {
+				new Notice(`Last Revision`);
+			} else {
+				new Notice(`First Revision`);
+			}
+			return;
+		}
+
+		Assert.True(currentPos < revisions.length - 1, `Array OOB access`);
+
+		return revisions[currentPos + 1];
 	}
 
-	findByName(name: string, path: string) {
-		if (path !== undefined) {
-			console.log("findByName is not implemented for Actions");
-			return;
-		}
-
+	findNoteByName(name: string): FileMD | undefined {
 		const revisions = this.findRevisions(name, true);
-		if (revisions === undefined) {
+		if (revisions.length === 0) {
 			return;
 		}
-
-		Assert.True(
-			revisions.length > 0,
-			"revisions should contain at least 1 element at this point",
-		);
 
 		return revisions[0];
+	}
+
+	findRevisions(name: string, reverse = true): [FileMD?] {
+		const revisions = this.getRevisionsFromName(name);
+		if (!reverse && revisions.length > 1) {
+			revisions.sort(
+				(a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+			);
+		}
+
+		return revisions;
 	}
 
 	resolveIndexNode(entry: IndexLinkEntry): TFile | null {
@@ -1517,191 +1493,42 @@ export default class MyPlugin extends Plugin {
 		return file;
 	}
 
-	findRevisions(name: string, reverse = true): Any {
-		const candidates = [];
-
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
-			}
-
-			if (f.path.split("/")[0] != "Notes") {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (Helper.isDateDay(headline)) {
-				continue;
-			}
-
-			if (headline !== name) {
-				continue;
-			}
-
-			candidates.push([f, cache]);
-		}
-
-		if (candidates.length === 0) {
-			// new Notice(`Could not find a "template planning"`);
+	findLastRevisionOf(name: string): FileMD | undefined {
+		const revision = this.findRevisions(name, true);
+		if (revision.length === 0) {
 			return;
 		}
 
-		candidates.sort((a, b) => {
-			const [fA, cacheA] = a;
-			const [fB, cacheB] = b;
-			const dtARaw = cacheA?.frontmatter?.created_at;
-			const dtBRaw = cacheB?.frontmatter?.created_at;
-
-			if (dtARaw === undefined) {
-				console.warn(`Invalid frontmatter for ${fA.basename}`);
-				return -1;
-			} else if (dtBRaw === undefined) {
-				console.warn(`Invalid frontmatter for ${fB.basename}`);
-				return 1;
-			}
-
-			const dtA = new Date(dtARaw);
-			const dtB = new Date(dtBRaw);
-
-			if (reverse) {
-				return dtB.getTime() - dtA.getTime();
-			} else {
-				return dtA.getTime() - dtB.getTime();
-			}
-		});
-
-		return candidates;
+		return revision[0];
 	}
 
-	findAllLogs(
-		year: string = undefined,
-		month: string = undefined,
-		reverse = false,
-	): Any {
-		const candidates = [];
-
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
+	findResourceByDate(date: string, path: string): FileMD | undefined {
+		for (const [_, filemd] of Object.entries(
+			this.getFilesMDFromType(path),
+		)) {
+			if (filemd.type != path) {
 				continue;
 			}
 
-			if (f.path.split("/")[0] != "Notes") {
+			if (!Helper.isDate(filemd.name)) {
 				continue;
 			}
 
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
+			if (!Helper.isDateDay(filemd.name)) {
 				continue;
 			}
 
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (!Helper.isDateDay(headline)) {
-				continue;
-			}
-
-			if (year !== undefined && headline.substring(0, 4) !== year) {
-				continue;
-			}
-
-			if (month !== undefined && headline.substring(5, 7) !== month) {
-				continue;
-			}
-
-			candidates.push([f.basename, headline, f, cache]);
-		}
-
-		if (candidates.length === 0) {
-			return;
-		}
-
-		candidates.sort((a, b) => {
-			const [uuidA, headlineA, fA, cacheA] = a;
-			const [uuidB, headlineB, fB, cacheB] = b;
-
-			let dtA = undefined;
-			let dtB = undefined;
-
-			try {
-				dtA = new Date(headlineA);
-			} catch {
-				console.warn(`Invalid date ${fA.basename}`);
-				return -1;
-			}
-
-			try {
-				dtB = new Date(headlineB);
-			} catch {
-				console.warn(`Invalid date ${fB.basename}`);
-				return -1;
-			}
-
-			if (reverse) {
-				return dtB.getTime() - dtA.getTime();
-			} else {
-				return dtA.getTime() - dtB.getTime();
-			}
-		});
-
-		return candidates;
-	}
-
-	findLastRevisionOf(name: string) {
-		return this.findRevisions(name, true);
-	}
-
-	findResourceByDate(date: string, path: string) {
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
-			}
-
-			if (f.path.split("/")[0] != path) {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const headline = this.getResourceName(cache);
-			if (!Helper.isDateDay(headline)) {
-				continue;
-			}
-
-			if (headline === date) {
-				return [f, cache];
+			if (filemd.name === date) {
+				return filemd;
 			}
 		}
-
-		return [undefined, undefined];
 	}
 
-	findLogEntryByDate(date: string) {
+	findLogEntryByDate(date: string): FileMD | undefined {
 		return this.findResourceByDate(date, "Notes");
 	}
 
-	findPlanningEntryByDate(date: string) {
+	findPlanningEntryByDate(date: string): FileMD | undefined {
 		return this.findResourceByDate(date, "Actions");
 	}
 
@@ -2984,12 +2811,11 @@ export default class MyPlugin extends Plugin {
 			id: "find-omega-notes",
 			name: "Find Omega Notes",
 			callback: async () => {
-				const index = this.findByName("index");
+				const index = this.findNoteByName("index");
 				if (index === undefined) {
 					new Notice(`Index was not found`);
 				}
-				const [fIndex, _] = index;
-				const uuidIndex = fIndex.basename;
+
 				const dtin = new Date();
 				const graph = this.buildNotesGraph();
 				const dtout = new Date();
@@ -2997,7 +2823,7 @@ export default class MyPlugin extends Plugin {
 					`buildNoteGraph took ${dtout.getTime() - dtin.getTime()}`,
 				);
 				const visited = [];
-				const q = [uuidIndex];
+				const q = [index.uuid];
 
 				while (q.length > 0) {
 					const nodeId = q.pop();
@@ -3085,14 +2911,12 @@ export default class MyPlugin extends Plugin {
 			id: "find-omega-verbatims",
 			name: "Find Omega Verbatims",
 			callback: async () => {
-				const index = this.findByName("index");
+				const index = this.findNoteByName("index");
 				if (index === undefined) {
 					new Notice(`Index was not found`);
 					return;
 				}
 
-				const [fIndex, _] = index;
-				const uuidIndex = fIndex.basename;
 				const dtIn = new Date();
 				const graph = this.buildNotesGraph();
 				const dtOut = new Date();
@@ -3101,7 +2925,7 @@ export default class MyPlugin extends Plugin {
 				);
 
 				const visited = [];
-				const q = [uuidIndex];
+				const q = [index.uuid];
 
 				while (q.length > 0) {
 					const nodeId = q.pop();
@@ -3640,15 +3464,22 @@ export default class MyPlugin extends Plugin {
 			name: "Goto Next",
 			// @ts-ignore
 			callback: async () => {
-				// @ts-ignore
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getTFileFromLeaf(leaf);
-				const uuid = this.findClosestResource(file, true);
-				if (uuid === undefined) {
-					new Notice(`Next was not found`);
-				} else {
-					await leaf.openFile(this.getFileFromUUID(uuid));
+				const filemd = this.getFileMDFromTFile(
+					this.getTFileFromLeaf(leaf),
+				);
+				if (Helper.isNil(filemd)) {
+					return;
 				}
+
+				const candidate = Helper.isDate(filemd.name)
+					? this.findClosestDate(filemd, true)
+					: this.findClosestRevision(filemd, true);
+				if (Helper.isNil(candidate)) {
+					return;
+				}
+
+				await leaf.openFile(candidate.f);
 			},
 		});
 
@@ -3657,15 +3488,23 @@ export default class MyPlugin extends Plugin {
 			name: "Goto Prev",
 			// @ts-ignore
 			callback: async () => {
-				// @ts-ignore
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getTFileFromLeaf(leaf);
-				const uuid = this.findClosestResource(file);
-				if (uuid === undefined) {
-					new Notice(`Prev was not found`);
-				} else {
-					await leaf.openFile(this.getFileFromUUID(uuid));
+				const filemd = this.getFileMDFromTFile(
+					this.getTFileFromLeaf(leaf),
+				);
+				if (Helper.isNil(filemd)) {
+					return;
 				}
+
+				const candidate = Helper.isDate(filemd.name)
+					? this.findClosestDate(filemd, false)
+					: this.findClosestRevision(filemd, false);
+
+				if (Helper.isNil(candidate)) {
+					return;
+				}
+
+				await leaf.openFile(candidate.f);
 			},
 		});
 
@@ -3756,13 +3595,12 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: () => {
 				const index = this.findLastRevisionOf("index");
-				if (index === undefined || index.length === 0) {
+				if (Helper.isNil(index)) {
 					new Notice(`Index not found`);
 					return;
 				}
 
-				const [fIndex, _] = index[0];
-				this.openViewInNewTabIfNotOpened(fIndex.path);
+				this.openViewInNewTabIfNotOpened(index.path);
 			},
 		});
 
@@ -3771,14 +3609,13 @@ export default class MyPlugin extends Plugin {
 			name: "Open Journal",
 			// @ts-ignore
 			callback: () => {
-				const revisions = this.findLastRevisionOf("journal");
-				if (revisions === undefined && revisions.length === 0) {
+				const journal = this.findLastRevisionOf("journal");
+				if (Helper.isNil(journal)) {
 					new Notice("No Journal found");
 					return;
 				}
-				const journal = revisions[0];
 
-				this.openViewInNewTabIfNotOpened(journal[0].path);
+				this.openViewInNewTabIfNotOpened(journal.path);
 			},
 		});
 
@@ -3787,14 +3624,13 @@ export default class MyPlugin extends Plugin {
 			name: "Open Planning",
 			// @ts-ignore
 			callback: () => {
-				const revisions = this.findLastRevisionOf("planning");
-				if (revisions === undefined && revisions.length === 0) {
+				const planning = this.findLastRevisionOf("planning");
+				if (Helper.isNil(planning)) {
 					new Notice("No Planning found");
 					return;
 				}
-				const journal = revisions[0];
 
-				this.openViewInNewTabIfNotOpened(journal[0].path);
+				this.openViewInNewTabIfNotOpened(planning.path);
 			},
 		});
 
