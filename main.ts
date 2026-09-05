@@ -79,7 +79,7 @@ class FileMD {
 	public outlinks: [string] = [];
 
 	constructor(f: TFile, cache: CachedMetadata) {
-		Assert.True(!Helper.isNil(f), "'f' must be defined");
+		Assert.True(!Helper.isNil(f) && !Helper.isNil(cache));
 		this.f = f;
 		this.path = this.f.path;
 
