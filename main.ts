@@ -87,7 +87,7 @@ class FileMD extends File {
 			`file must be MD\nGot f: '${this.path}'`,
 		);
 
-		Assert.True(cache !== undefined, "'cache' must be defined");
+		Assert.True(!Helper.isNil(cache), "'cache' must be defined");
 		this.cache = cache;
 
 		this.type = parent.name;
@@ -711,7 +711,7 @@ export default class MyPlugin extends Plugin {
 	taskInStatusBar: HTMLElement;
 	api: any;
 	fileMDInventory: { [id: string]: FileMD } = {};
-	fileMDByTypeInventory: { [id: string]: [FileMD] } = {};
+	fileMDByTypeInventory: { [type: string]: [FileMD] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -800,34 +800,89 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getFileFromUUID(_id: string): TFile {
+		Assert.True(
+			!Helper.nilCheck(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileFromUUID`,
+		);
+
 		const filemd = this.fileMDInventory[_id];
+		if (filemd === undefined) {
+			console.warn(`getFileFromUUID undefined for uuid: ${_id}`);
+			return;
+		}
+
 		return filemd.f;
 	}
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
+		Assert.True(
+			!Helper.nilCheck(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileCacheFromUUID`,
+		);
+
 		const filemd = this.fileMDInventory[_id];
+		if (filemd === undefined) {
+			console.warn(`getFileCacheFromUUID undefined for uuid: ${_id}`);
+			return;
+		}
+
 		return filemd.cache;
 	}
 
 	getFileMDFromUUID(_id: string): FileMD {
-		return this.fileMDInventory[_id];
+		Assert.True(
+			!Helper.nilCheck(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileMDFromUUID`,
+		);
+
+		const filemd = this.fileMDInventory[_id];
+		if (filemd === undefined) {
+			console.warn(`getFileMDFromUUID undefined for uuid: ${_id}`);
+			return;
+		}
+
+		return filemd;
 	}
 
 	getFileMDFromTFile(file: TFile): FileMD {
+		Assert.True(
+			!Helper.nilCheck(file) &&
+				!Helper.nilCheck(file.basename) &&
+				Helper.isUUID(file.basename),
+			`pre-conditions failed for getFileMDFromTFile`,
+		);
 		const uuid = new UUID(file.basename);
-		return this.fileMDInventory[uuid._uuid];
+		const filemd = this.fileMDInventory[uuid._uuid];
+		if (filemd === undefined) {
+			console.warn(`getFileMDFromTFile undefined for file: ${file.path}`);
+			return;
+		}
+
+		return filemd;
 	}
 
 	getFileMDFromLeaf(leaf: WorkspaceLeaf): FileMD {
-		let file = undefined;
-		try {
-			// @ts-ignore
-			file = leaf.view.file;
-		} catch {
-			return undefined;
+		Assert.True(
+			!Helper.isNil(leaf) && !Helper.isNil(leaf.view),
+			`pre-conditions failed for getFileMDFromLeaf`,
+		);
+
+		// @ts-ignore
+		const file = leaf.view.file;
+		if (Helper.isNil(file)) {
+			return;
 		}
 
 		return this.getFileMDFromTFile(file);
+	}
+
+	setFileMD(filemd: FileMD): void {
+		Assert.True(
+			!Helper.nilCheck(filemd) && !Helper.nilCheck(filemd.uuid),
+			`pre-conditions failed for setfFileMD`,
+		);
+
+		this.fileMDInventory[filemd.uuid] = filemd;
 	}
 
 	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
@@ -3141,8 +3196,6 @@ export default class MyPlugin extends Plugin {
 			id: "search-index-links",
 			name: "Search Index Links",
 			callback: () => {
-				const graph = this.buildNotesGraph();
-
 				const entries = this.getIndexLinkEntries();
 				if (entries === null) {
 					return;
@@ -4016,6 +4069,7 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				const filemd = this.getFileMDFromLeaf(leaf);
+
 				Assert.True(
 					filemd != undefined,
 					`filemd should be defined at this point`,
@@ -4052,7 +4106,6 @@ export default class MyPlugin extends Plugin {
 			this.patchNativeSplitRightCommand();
 			this.startBacklinkTitleDecorator();
 
-			const dtin = new Date();
 			for (const f of this.app.vault.getFiles()) {
 				if (f.extension !== "md") {
 					continue;
@@ -4066,13 +4119,8 @@ export default class MyPlugin extends Plugin {
 					continue;
 				}
 
-				this.fileMDInventory[filemd.uuid] = filemd;
+				this.setFileMD(filemd);
 			}
-			const dtout = new Date();
-
-			console.log(
-				`filemd cache overlay took ${dtout.getTime() - dtin.getTime()}`,
-			);
 
 			this.reconcileAllHeadingAliases().catch((error) => {
 				console.error("Unable to reconcile heading aliases", error);
@@ -4087,6 +4135,12 @@ export default class MyPlugin extends Plugin {
 					this.fileMDInventory[filemd.uuid] = filemd;
 				},
 			),
+		);
+
+		this.registerEvent(
+			this.app.metadataCache.on("resolved", () => {
+				console.log("metadataCache - resolved");
+			}),
 		);
 
 		this.registerEvent(
@@ -4653,7 +4707,34 @@ export default class MyPlugin extends Plugin {
 	}
 }
 
+export const Logging = {
+	info(...values) {
+		const frame = new Error().stack?.split("\n")[2]?.trim();
+
+		const functionName =
+			frame?.match(/^at\s+(?:async\s+)?([^\s(]+)/)?.[1] ?? "<anonymous>";
+
+		console.log(`[${functionName}]`, ...values);
+	},
+
+	timeDeltaReport(dtin: Date, dtout: Date, ...values) {
+		const frame = new Error().stack?.split("\n")[2]?.trim();
+
+		const functionName =
+			frame?.match(/^at\s+(?:async\s+)?([^\s(]+)/)?.[1] ?? "<anonymous>";
+
+		console.log(
+			`[${functionName}][measurment took: ${dtout.getTime() - dtin.getTime()}]`,
+			...values,
+		);
+	},
+};
+
 export const Helper = {
+	isNil(val: any): boolean {
+		return val === undefined || val === null;
+	},
+
 	nilCheck(val: any): boolean {
 		return val === undefined || val === null;
 	},
