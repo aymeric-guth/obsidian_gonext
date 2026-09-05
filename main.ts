@@ -1,7 +1,6 @@
 // @ts-ignore
 import {
 	App,
-	Component,
 	FuzzySuggestModal,
 	Plugin,
 	Workspace,
@@ -9,14 +8,12 @@ import {
 	HTMLElement,
 	addIcon,
 	CachedMetadata,
-	MarkdownRenderer,
 	MarkdownView,
-	Modal,
 	TFile,
 	parseFrontMatterAliases,
 	parseLinktext,
 	Notice,
-	setIcon,
+	WorkspaceLeaf,
 } from "obsidian";
 import { v4 as uuidv4 } from "uuid";
 const Astronomy = require("astronomy-engine");
@@ -139,16 +136,6 @@ class FileNMD extends File {
 	constructor(f: TFile) {
 		super(f);
 	}
-}
-
-interface GepetoLogEntry {
-	headline: string;
-	file: TFile;
-}
-
-interface GepetoTopic {
-	topic: string;
-	logs: GepetoLogEntry[];
 }
 
 interface MarkdownHeading {
@@ -582,7 +569,6 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 	constructor(
 		app: App,
 		private entries: IndexLinkEntry[],
-		private sourcePath: string,
 		private onChooseEntry?: (entry: IndexLinkEntry) => void,
 	) {
 		super(app);
@@ -687,236 +673,6 @@ class TopicSuggestModal extends FuzzySuggestModal<string> {
 	}
 }
 
-class GepetoTopicsModal extends Modal {
-	private markdownComponent: Component | undefined;
-	private renderGeneration = 0;
-
-	constructor(
-		app: App,
-		private topics: GepetoTopic[],
-		private openFileInEditor: (path: string) => void,
-	) {
-		super(app);
-	}
-
-	onOpen(): void {
-		this.titleEl.setText("Fuck You Gepeto");
-		this.modalEl.addClass("gonext-gepeto-modal");
-		this.showTopics();
-	}
-
-	onClose(): void {
-		this.renderGeneration += 1;
-		this.unloadMarkdown();
-		this.contentEl.empty();
-	}
-
-	private unloadMarkdown(): void {
-		this.markdownComponent?.unload();
-		this.markdownComponent = undefined;
-	}
-
-	private scrollToTopic(markdownEl: HTMLElement, topic: string): void {
-		const headings = markdownEl.querySelectorAll<HTMLHeadingElement>("h3");
-		for (let index = 0; index < headings.length; index += 1) {
-			const heading = headings.item(index);
-			const renderedTopic = normalizeHeadingText(
-				heading.getAttribute("data-heading") ??
-					heading.textContent ??
-					"",
-			);
-			if (renderedTopic === topic) {
-				heading.scrollIntoView({ block: "start" });
-				return;
-			}
-		}
-	}
-
-	private startScreen(
-		back:
-			| {
-					label: string;
-					onClick: () => void;
-			  }
-			| undefined = undefined,
-	): {
-		body: HTMLElement;
-		generation: number;
-		toolbar: HTMLElement | undefined;
-	} {
-		this.renderGeneration += 1;
-		this.unloadMarkdown();
-		this.contentEl.empty();
-
-		const screen = this.contentEl.createDiv({
-			cls: "gonext-gepeto-screen",
-		});
-		let toolbar: HTMLElement | undefined;
-		if (back !== undefined) {
-			toolbar = screen.createDiv({
-				cls: "gonext-gepeto-toolbar",
-			});
-			const backButton = toolbar.createEl("button", {
-				cls: "gonext-gepeto-back clickable-icon",
-				attr: {
-					type: "button",
-					"aria-label": `Back to ${back.label}`,
-				},
-			});
-			setIcon(backButton, "arrow-left");
-			backButton.createSpan({ text: back.label });
-			backButton.addEventListener("click", back.onClick);
-		}
-
-		return {
-			body: screen.createDiv({ cls: "gonext-gepeto-body" }),
-			generation: this.renderGeneration,
-			toolbar,
-		};
-	}
-
-	private showTopics(): void {
-		const { body } = this.startScreen();
-		body.createEl("h2", { text: "Topics" });
-
-		if (this.topics.length === 0) {
-			body.createDiv({
-				cls: "gonext-gepeto-empty",
-				text: "No topics found.",
-			});
-			return;
-		}
-
-		const list = body.createDiv({ cls: "gonext-gepeto-topic-list" });
-		for (const topic of this.topics) {
-			const button = list.createEl("button", {
-				cls: "gonext-gepeto-topic",
-				attr: { type: "button" },
-			});
-			button.createSpan({
-				cls: "gonext-gepeto-topic-name",
-				text: topic.topic,
-			});
-			button.createSpan({
-				cls: "gonext-gepeto-topic-count",
-				text: `${topic.logs.length} ${
-					topic.logs.length === 1 ? "log" : "logs"
-				}`,
-			});
-			button.addEventListener("click", () => this.showTopic(topic));
-		}
-	}
-
-	private showTopic(topic: GepetoTopic): void {
-		const { body } = this.startScreen({
-			label: "Topics",
-			onClick: () => this.showTopics(),
-		});
-		body.createEl("h2", { text: topic.topic });
-
-		const list = body.createDiv({ cls: "gonext-gepeto-topic-list" });
-		for (const log of topic.logs) {
-			const button = list.createEl("button", {
-				cls: "gonext-gepeto-topic gonext-gepeto-log",
-				attr: { type: "button" },
-			});
-			button.createSpan({
-				cls: "gonext-gepeto-topic-name",
-				text: log.headline,
-			});
-			button.addEventListener("click", () => {
-				void this.showLog(topic, log);
-			});
-		}
-	}
-
-	private async showLog(
-		topic: GepetoTopic,
-		log: GepetoLogEntry,
-	): Promise<void> {
-		const { body, generation, toolbar } = this.startScreen({
-			label: topic.topic,
-			onClick: () => this.showTopic(topic),
-		});
-		if (toolbar !== undefined) {
-			const editButton = toolbar.createEl("button", {
-				cls: "gonext-gepeto-edit clickable-icon",
-				attr: {
-					type: "button",
-					"aria-label": "Edit note",
-				},
-			});
-			setIcon(editButton, "pencil");
-			editButton.createSpan({ text: "Edit" });
-			editButton.addEventListener("click", () => {
-				this.close();
-				this.openFileInEditor(log.file.path);
-			});
-		}
-		const markdownEl = body.createDiv({
-			cls: [
-				"gonext-gepeto-markdown",
-				"gonext-gepeto-preview",
-				"markdown-preview-view",
-				"markdown-rendered",
-			],
-		});
-		markdownEl.createDiv({
-			cls: "gonext-gepeto-loading",
-			text: "Loading note…",
-		});
-
-		let markdown: string;
-		try {
-			markdown = await this.app.vault.cachedRead(log.file);
-		} catch (error) {
-			if (generation !== this.renderGeneration) {
-				return;
-			}
-			console.error(`Unable to read note: ${log.file.path}`, error);
-			markdownEl.empty();
-			markdownEl.createDiv({
-				cls: "gonext-gepeto-empty",
-				text: `Unable to read note: ${log.file.path}`,
-			});
-			return;
-		}
-
-		if (generation !== this.renderGeneration) {
-			return;
-		}
-
-		markdownEl.empty();
-		const component = new Component();
-		component.load();
-		this.markdownComponent = component;
-		try {
-			await MarkdownRenderer.render(
-				this.app,
-				markdown,
-				markdownEl,
-				log.file.path,
-				component,
-			);
-		} catch (error) {
-			if (generation !== this.renderGeneration) {
-				return;
-			}
-			console.error(`Unable to render note: ${log.file.path}`, error);
-			markdownEl.empty();
-			markdownEl.createDiv({
-				cls: "gonext-gepeto-empty",
-				text: `Unable to render note: ${log.file.path}`,
-			});
-			return;
-		}
-
-		if (generation === this.renderGeneration) {
-			this.scrollToTopic(markdownEl, topic.topic);
-		}
-	}
-}
-
 const dayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const monthShort = [
 	"Jan",
@@ -954,9 +710,8 @@ export default class MyPlugin extends Plugin {
 	debug: boolean;
 	taskInStatusBar: HTMLElement;
 	api: any;
-	vaultContent: TFile[] = [];
-	vaultContentDict: { [id: string]: [TFile, CachedMetadata] } = {};
-	fileMDInventory: { [id: string]: File } = {};
+	fileMDInventory: { [id: string]: FileMD } = {};
+	fileMDByTypeInventory: { [id: string]: [FileMD] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -1045,8 +800,34 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getFileFromUUID(_id: string): TFile {
-		const [f, _] = this.vaultContentDict[_id];
-		return f;
+		const filemd = this.fileMDInventory[_id];
+		return filemd.f;
+	}
+
+	getFileCacheFromUUID(_id: string): CachedMetadata {
+		const filemd = this.fileMDInventory[_id];
+		return filemd.cache;
+	}
+
+	getFileMDFromUUID(_id: string): FileMD {
+		return this.fileMDInventory[_id];
+	}
+
+	getFileMDFromTFile(file: TFile): FileMD {
+		const uuid = new UUID(file.basename);
+		return this.fileMDInventory[uuid._uuid];
+	}
+
+	getFileMDFromLeaf(leaf: WorkspaceLeaf): FileMD {
+		let file = undefined;
+		try {
+			// @ts-ignore
+			file = leaf.view.file;
+		} catch {
+			return undefined;
+		}
+
+		return this.getFileMDFromTFile(file);
 	}
 
 	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
@@ -1144,11 +925,6 @@ export default class MyPlugin extends Plugin {
 		}
 	}
 
-	getFileCacheFromUUID(_id: string): CachedMetadata {
-		const [_, cache] = this.vaultContentDict[_id];
-		return cache;
-	}
-
 	getIndexLinkEntries(): IndexLinkEntry[] | null {
 		const indexFile = this.app.vault.getAbstractFileByPath(INDEX_NOTE_PATH);
 		if (!(indexFile instanceof TFile)) {
@@ -1178,37 +954,29 @@ export default class MyPlugin extends Plugin {
 
 	buildRevisionsTree() {
 		const revisionsTree = {};
-
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
+		for (const [_uuid, mdfile] of Object.entries(this.fileMDInventory)) {
+			if (mdfile === undefined) {
 				continue;
 			}
 
-			const parent = f.parent;
-			if (parent.name != "Notes") {
+			if (mdfile.type != "Notes") {
 				continue;
 			}
 
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
+			const name = mdfile.name;
+			if (name === mdfile.uuid) {
 				continue;
 			}
 
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const name = this.getResourceName(cache);
 			if (Helper.isDate(name)) {
 				continue;
 			}
 
 			if (!name.endsWith(".")) {
 				if (revisionsTree[name] === undefined) {
-					revisionsTree[name] = [[f, cache]];
+					revisionsTree[name] = [[mdfile.f, mdfile.cache]];
 				} else {
-					revisionsTree[name].push([f, cache]);
+					revisionsTree[name].push([mdfile.f, mdfile.cache]);
 				}
 			}
 		}
@@ -2220,62 +1988,9 @@ export default class MyPlugin extends Plugin {
 		return datedNotes;
 	}
 
-	getGepetoTopics(): GepetoTopic[] {
-		const topics = new Map<string, GepetoLogEntry[]>();
-
-		for (const file of this.app.vault.getMarkdownFiles()) {
-			if (!file.path.startsWith(`${Paths.Notes}/`)) {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(file);
-			if (cache === null || cache === undefined) {
-				console.warn(`Metadata is not ready for: ${file.path}`);
-				continue;
-			}
-
-			const headings = cache.headings ?? [];
-			if (
-				headings.length === 0 ||
-				headings[0].level !== 1 ||
-				!Helper.isDate(headings[0].heading)
-			) {
-				continue;
-			}
-
-			const headline = headings[0].heading;
-			for (const heading of headings) {
-				if (heading.level !== 3) {
-					continue;
-				}
-
-				const logs = topics.get(heading.heading) ?? [];
-				logs.push({ headline, file });
-				topics.set(heading.heading, logs);
-			}
-		}
-
-		return Array.from(topics, ([topic, logs]) => ({
-			topic,
-			logs: logs.sort((left, right) => {
-				const leftDate = new Date(left.headline);
-				const rightDate = new Date(right.headline);
-				return rightDate.getTime() - leftDate.getTime();
-			}),
-		})).sort((left, right) => {
-			if (left.topic < right.topic) {
-				return -1;
-			}
-			return left.topic > right.topic ? 1 : 0;
-		});
-	}
-
-	getTodayDate(): string {
-		const today = new Date();
-		const year = today.getFullYear();
-		const month = String(today.getMonth() + 1).padStart(2, "0");
-		const day = String(today.getDate()).padStart(2, "0");
-		return `${year}-${month}-${day}`;
+	getTodaysDate(): string {
+		const now = new Date();
+		return now.toISOString().slice(0, 10);
 	}
 
 	getLogEntryDate(file: TFile, markdown: string): string | undefined {
@@ -2349,52 +2064,6 @@ export default class MyPlugin extends Plugin {
 			file.path,
 			false,
 		);
-	}
-
-	async showLogTopicPicker(): Promise<void> {
-		const today = this.getTodayDate();
-		const logEntries = this.getDatedNotes((date) => date === today);
-		if (logEntries.length > 1) {
-			new Notice(`Multiple log entries found for today: ${today}`);
-			return;
-		}
-
-		if (logEntries.length === 0) {
-			const file = await this.createLogsFile(today);
-			await this.openFileInExistingOrNewLeaf(file);
-			return;
-		}
-
-		const file = logEntries[0].file;
-		const markdown = await this.app.vault.cachedRead(file);
-		if (this.getLogEntryDate(file, markdown) !== today) {
-			new Notice(`Today's log entry is not ready: ${today}`);
-			return;
-		}
-
-		const topics = this.getTopicsFromMarkdown(markdown).sort(
-			(left, right) => left.localeCompare(right),
-		);
-		if (topics.length === 1) {
-			await this.openLogAtTopic(file, topics[0]);
-			return;
-		}
-
-		await this.openFileInExistingOrNewLeaf(file);
-		if (topics.length === 0) {
-			return;
-		}
-
-		new TopicSuggestModal(this.app, topics, (topic) => {
-			this.openLogAtTopic(file, topic).catch((error) => {
-				console.error("Unable to open log topic", error);
-				new Notice(
-					error instanceof Error
-						? error.message
-						: "Unable to open log topic",
-				);
-			});
-		}).open();
 	}
 
 	isHeadingAliasFile(file: TFile): boolean {
@@ -3091,27 +2760,6 @@ export default class MyPlugin extends Plugin {
 		editor.focus();
 	}
 
-	onCacheChangeHandle(file: TFile, _: string, cache: CachedMetadata) {
-		let filemd = undefined;
-		try {
-			filemd = new FileMD(file, cache);
-			const uuid = filemd._uuid;
-			this.fileMDInventory[uuid] = filemd;
-			this.vaultContentDict[uuid] = [file, cache];
-		} catch {}
-	}
-
-	onFileChangeHandle(file: TFile, _: string, cache: CachedMetadata) {
-		console.log(`onFileChangeHandle`);
-		let filemd = undefined;
-		try {
-			filemd = new FileMD(file, cache);
-			const uuid = filemd._uuid;
-			this.fileMDInventory[uuid] = filemd;
-			this.vaultContentDict[uuid] = [file, cache];
-		} catch {}
-	}
-
 	async reconcileAllHeadingAliases(): Promise<void> {
 		const files = this.app.vault.getMarkdownFiles();
 		const filesByPath = new Map(files.map((file) => [file.path, file]));
@@ -3219,6 +2867,28 @@ export default class MyPlugin extends Plugin {
 		);
 
 		this.addCommand({
+			id: "benchmark",
+			name: "Benchmark",
+			// @ts-ignore
+			callback: () => {
+				let dtin = undefined;
+				let dtout = undefined;
+				dtin = new Date();
+				const _ = this.app.vault.getFiles();
+				dtout = new Date();
+				console.log(
+					`vault.getFiles took: ${dtout.getTime() - dtin.getTime()}`,
+				);
+				dtin = new Date();
+				this.fileMDInventory["5796693d-b79f-4ed6-ba05-03dcf40ee5b0"];
+				dtout = new Date();
+				console.log(
+					`this.fileMDInventory took: ${dtout.getTime() - dtin.getTime()}`,
+				);
+			},
+		});
+
+		this.addCommand({
 			id: "open-todays-daily",
 			name: "Open Today's Daily",
 			// @ts-ignore
@@ -3239,7 +2909,12 @@ export default class MyPlugin extends Plugin {
 				}
 				const [fIndex, _] = index;
 				const uuidIndex = fIndex.basename;
+				const dtin = new Date();
 				const graph = this.buildNotesGraph();
+				const dtout = new Date();
+				console.log(
+					`buildNoteGraph took ${dtout.getTime() - dtin.getTime()}`,
+				);
 				const visited = [];
 				const q = [uuidIndex];
 
@@ -3613,30 +3288,6 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "fuck-you-gepeto",
-			name: "Fuck You Gepeto",
-			callback: () => {
-				const topics = this.getGepetoTopics();
-				for (const topic of topics) {
-					if (topic.topic === "ANV") {
-						const logs = [];
-						for (const log of topic.logs) {
-							logs.push(
-								`- [ ] [[${log.file.path}#ANV|${log.headline}]]`,
-							);
-						}
-					}
-				}
-
-				new GepetoTopicsModal(
-					this.app,
-					this.getGepetoTopics(),
-					(path) => this.openViewInNewTabIfNotOpened(path, "source"),
-				).open();
-			},
-		});
-
-		this.addCommand({
 			id: "open-assets",
 			name: "Open Assets",
 			// @ts-ignore
@@ -4006,10 +3657,7 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
-				const view = leaf.view;
-				const editor = view.editor;
 				const file = this.getFileFromLeaf(leaf);
-				const parentName = file.parent.name;
 				const uuid = file.basename;
 				const cache = this.getFileCacheFromUUID(uuid);
 				if (cache === undefined) {
@@ -4113,15 +3761,53 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "add-topic-to-log",
 			name: "Add Topic to Log",
-			callback: () => {
-				this.showLogTopicPicker().catch((error) => {
-					console.error("Unable to show log topic picker", error);
+			callback: async () => {
+				const today = this.getTodaysDate();
+
+				const logEntries = this.getDatedNotes((date) => date === today);
+				if (logEntries.length > 1) {
 					new Notice(
-						error instanceof Error
-							? error.message
-							: "Unable to show log topic picker",
+						`Multiple log entries found for today: ${today}`,
 					);
-				});
+					return;
+				}
+
+				if (logEntries.length === 0) {
+					const file = await this.createLogsFile(today);
+					await this.openFileInExistingOrNewLeaf(file);
+					return;
+				}
+
+				const file = logEntries[0].file;
+				const markdown = await this.app.vault.cachedRead(file);
+				if (this.getLogEntryDate(file, markdown) !== today) {
+					new Notice(`Today's log entry is not ready: ${today}`);
+					return;
+				}
+
+				const topics = this.getTopicsFromMarkdown(markdown).sort(
+					(left, right) => left.localeCompare(right),
+				);
+				if (topics.length === 1) {
+					await this.openLogAtTopic(file, topics[0]);
+					return;
+				}
+
+				await this.openFileInExistingOrNewLeaf(file);
+				if (topics.length === 0) {
+					return;
+				}
+
+				new TopicSuggestModal(this.app, topics, (topic) => {
+					this.openLogAtTopic(file, topic).catch((error) => {
+						console.error("Unable to open log topic", error);
+						new Notice(
+							error instanceof Error
+								? error.message
+								: "Unable to open log topic",
+						);
+					});
+				}).open();
 			},
 		});
 
@@ -4261,7 +3947,6 @@ export default class MyPlugin extends Plugin {
 			editorCallback: (editor) => {
 				navigator.clipboard.readText().then((clipboardText) => {
 					const text = clipboardText.replace(/[\r\n]+/g, "");
-					console.log(text);
 					let _name = undefined;
 					let _fqdn = undefined;
 					let file = undefined;
@@ -4330,17 +4015,19 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
-				const uuid = file.basename;
-				const parent = file.parent.name;
+				const filemd = this.getFileMDFromLeaf(leaf);
+				Assert.True(
+					filemd != undefined,
+					`filemd should be defined at this point`,
+				);
 
-				if (["Verbatim", "Notes", "Actions"].contains(parent)) {
-					await navigator.clipboard.writeText(uuid);
+				if (["Verbatim", "Notes", "Actions"].contains(filemd.type)) {
+					await navigator.clipboard.writeText(filemd.uuid);
 				} else if (
-					Helper.isUUID(parent) &&
-					file.parent.parent.name === "Assets"
+					Helper.isUUID(filemd.type) &&
+					filemd.f.parent.parent.name === "Assets"
 				) {
-					await navigator.clipboard.writeText(file.path);
+					await navigator.clipboard.writeText(filemd.path);
 				}
 			},
 		});
@@ -4365,6 +4052,7 @@ export default class MyPlugin extends Plugin {
 			this.patchNativeSplitRightCommand();
 			this.startBacklinkTitleDecorator();
 
+			const dtin = new Date();
 			for (const f of this.app.vault.getFiles()) {
 				if (f.extension !== "md") {
 					continue;
@@ -4378,9 +4066,13 @@ export default class MyPlugin extends Plugin {
 					continue;
 				}
 
-				this.vaultContentDict[f.basename] = [f, cache];
-				this.fileMDInventory[filemd.uuid._uuid] = filemd;
+				this.fileMDInventory[filemd.uuid] = filemd;
 			}
+			const dtout = new Date();
+
+			console.log(
+				`filemd cache overlay took ${dtout.getTime() - dtin.getTime()}`,
+			);
 
 			this.reconcileAllHeadingAliases().catch((error) => {
 				console.error("Unable to reconcile heading aliases", error);
@@ -4388,7 +4080,13 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.registerEvent(
-			this.app.metadataCache.on("changed", this.onCacheChangeHandle),
+			this.app.metadataCache.on(
+				"changed",
+				(file: TFile, _: string, cache: CachedMetadata) => {
+					const filemd = new FileMD(file, cache);
+					this.fileMDInventory[filemd.uuid] = filemd;
+				},
+			),
 		);
 
 		this.registerEvent(
@@ -4436,7 +4134,6 @@ export default class MyPlugin extends Plugin {
 				}
 
 				delete this.fileMDInventory[uuid._uuid];
-				delete this.vaultContentDict[uuid._uuid];
 			}),
 		);
 
@@ -4594,44 +4291,35 @@ export default class MyPlugin extends Plugin {
 				continue;
 			}
 
-			const uuid = file.basename;
-			const parent = file.parent.name;
-			if (Helper.isUUID(parent) && file.parent.parent.name === "Assets") {
-				return;
-			}
-
-			// @ts-ignore
 			const cache = this.app.metadataCache.getFileCache(file);
-			if (cache === undefined || cache === null) {
-				return;
+
+			let filemd = undefined;
+			try {
+				filemd = new FileMD(file, cache);
+			} catch {
+				continue;
 			}
 
-			let text = this.getResourceName(cache);
+			let text = filemd.name;
 
-			// console.log(`text: ${text}`);
-			if (parent === "Actions") {
-				// if (!Helper.isDate(text)) {
-				// 	// new Notice(`Invalid format for: ${ uuid } `);
-				// 	return;
-				// }
-
+			if (filemd.type === "Actions") {
 				if (text === undefined) {
-					text = `(A) ${uuid} `;
+					text = `(A) ${filemd.uuid} `;
 				} else if (Helper.isDate(text)) {
 					const dt = new Date(text);
 					text = `(A) ${dayShort[dt.getDay()]}.${dt.getDate()} ${monthShort[dt.getMonth()]}`;
 				}
-			} else if (parent === "Notes") {
+			} else if (filemd.type === "Notes") {
 				if (text === undefined) {
-					text = `(N) ${uuid}`;
+					text = `(N) ${filemd.uuid}`;
 				} else {
 					text = `(N) ${text}`;
 				}
-			} else if (parent === "Verbatim") {
+			} else if (filemd.type === "Verbatim") {
 				if (text === undefined) {
-					text = `(N) ${uuid}`;
+					text = `(V) ${filemd.uuid}`;
 				} else {
-					text = `(N) ${text}`;
+					text = `(V) ${text}`;
 				}
 			} else {
 				// new Notice(`Type undefined for file: ${file.path} `);
@@ -4761,17 +4449,18 @@ export default class MyPlugin extends Plugin {
 		const view = leaf.view;
 		const editor = view.editor;
 		const file = this.getFileFromLeaf(leaf);
-		const parentName = file.parent.name;
+		const filemd = this.getFileMDFromUUID(file.basename);
+
 		let offset = undefined;
 
-		if (parentName === "Notes") {
+		if (filemd.type === "Notes") {
 			offset = this.locateSection(file, section.notes);
-		} else if (parentName === "Verbatim") {
+		} else if (filemd.type === "Verbatim") {
 			offset = this.locateSection(file, section.verbatim);
-		} else if (parentName === "Actions") {
+		} else if (filemd.type === "Actions") {
 			offset = this.locateSection(file, section.actions);
 		} else {
-			console.warn(`Unsuported type: ${parentName}`);
+			console.warn(`Unsuported type: ${filemd.type}`);
 			return;
 		}
 
