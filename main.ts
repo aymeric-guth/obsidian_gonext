@@ -625,7 +625,7 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 		return item.alias;
 	}
 
-	getFileFromLeaf(leaf): TFile {
+	getTFileFromLeaf(leaf): TFile {
 		let file = undefined;
 		try {
 			// @ts-ignore
@@ -654,7 +654,7 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 		const emptyTabs = [];
 
 		for (const leaf of root.children) {
-			const file = this.getFileFromLeaf(leaf);
+			const file = this.getTFileFromLeaf(leaf);
 			if (file === undefined || file === null) {
 				emptyTabs.push(leaf);
 				continue;
@@ -769,7 +769,7 @@ export default class MyPlugin extends Plugin {
 		const emptyTabs = [];
 
 		for (const leaf of root.children) {
-			const file = this.getFileFromLeaf(leaf);
+			const file = this.getTFileFromLeaf(leaf);
 			if (file === undefined || file === null) {
 				emptyTabs.push(leaf);
 				continue;
@@ -798,7 +798,7 @@ export default class MyPlugin extends Plugin {
 		});
 	}
 
-	getFileFromLeaf(leaf): TFile {
+	getTFileFromLeaf(leaf): TFile {
 		let file = undefined;
 		try {
 			// @ts-ignore
@@ -808,6 +808,36 @@ export default class MyPlugin extends Plugin {
 		}
 		// @ts-ignore
 		return this.app.vault.getAbstractFileByPath(file);
+	}
+
+	getAllRevisions(): { [name: string]: [FileMD] } {
+		const revisions = {};
+		for (const name of Object.keys(this.revisionsInventory)) {
+			revisions[name] = this.revisionsInventory[name];
+
+			if (revisions[name].length > 1) {
+				revisions[name].sort(
+					(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+				);
+			}
+		}
+
+		return revisions;
+	}
+
+	getRevisionsFromName(name: string): [FileMD] {
+		const revisions = this.revisionsInventory[name];
+		if (revisions === undefined) {
+			return [];
+		}
+
+		if (revisions.length > 1) {
+			revisions.sort(
+				(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+			);
+		}
+
+		return revisions;
 	}
 
 	extractUUIDFromLink(link: string) {
@@ -941,7 +971,7 @@ export default class MyPlugin extends Plugin {
 			// # 2026: (#2026-01, # 2026-w01, #2026-01-01)
 			// # 2026-01: (#2026-01-01)
 			// # 2026-w01: (#2026-01-01)
-		} else {
+		} else if (!name.endsWith(".")) {
 			if (Helper.isNil(this.revisionsInventory[name])) {
 				this.revisionsInventory[name] = [filemd];
 			} else {
@@ -1070,66 +1100,6 @@ export default class MyPlugin extends Plugin {
 		}
 
 		return Array.from(entries.values());
-	}
-
-	buildRevisionsTree() {
-		const revisionsTree = {};
-		for (const [_uuid, mdfile] of Object.entries(this.fileMDInventory)) {
-			if (mdfile === undefined) {
-				continue;
-			}
-
-			if (mdfile.type != "Notes") {
-				continue;
-			}
-
-			const name = mdfile.name;
-			if (name === mdfile.uuid) {
-				continue;
-			}
-
-			if (Helper.isDateDay(name)) {
-				continue;
-			}
-
-			if (!name.endsWith(".")) {
-				if (revisionsTree[name] === undefined) {
-					revisionsTree[name] = [[mdfile.f, mdfile.cache]];
-				} else {
-					revisionsTree[name].push([mdfile.f, mdfile.cache]);
-				}
-			}
-		}
-
-		for (const name of Object.keys(revisionsTree)) {
-			const revisions = revisionsTree[name];
-			if (revisions.length <= 1) {
-				continue;
-			}
-
-			revisions.sort((a, b) => {
-				const [fA, cacheA] = a;
-				const [fB, cacheB] = b;
-				const dtARaw = cacheA?.frontmatter?.created_at;
-				const dtBRaw = cacheB?.frontmatter?.created_at;
-
-				if (dtARaw === undefined) {
-					console.warn(`Invalid frontmatter for ${fA.basename}`);
-					return -1;
-				} else if (dtBRaw === undefined) {
-					console.warn(`Invalid frontmatter for ${fB.basename}`);
-					return 1;
-				}
-
-				const dtA = new Date(dtARaw);
-				const dtB = new Date(dtBRaw);
-
-				// newest revision first
-				return dtB.getTime() - dtA.getTime();
-			});
-		}
-
-		return revisionsTree;
 	}
 
 	buildNotesGraph() {
@@ -3221,20 +3191,20 @@ export default class MyPlugin extends Plugin {
 			id: "inventory-revisions",
 			name: "Inventory Revisions",
 			callback: async () => {
-				const revisions = this.buildRevisionsTree();
+				const revisions = this.getAllRevisions();
 
 				const result = ["# revisions"];
 				const names = Object.keys(revisions);
 				names.sort();
+
 				for (const name of names) {
-					const revision = revisions[name];
-					if (revision === undefined || revision.length <= 1) {
+					const revisionEntry = revisions[name];
+					if (revisionEntry.length <= 1) {
 						continue;
 					}
 
-					for (const [fRev, _] of revision) {
-						const uuid = fRev.basename;
-						result.push(`[[${uuid}#${name}|${name}]]`);
+					for (const filemd of revisionEntry) {
+						result.push(`[[${filemd.uuid}#${name}|${name}]]`);
 					}
 					result.push("\n");
 				}
@@ -3266,7 +3236,7 @@ export default class MyPlugin extends Plugin {
 			name: "Solar Lunar Calendar",
 			callback: () => {
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
+				const file = this.getTFileFromLeaf(leaf);
 				if (file === undefined) {
 					console.warn(
 						`No file is opened in current leaf (supposed empty tab)`,
@@ -3398,7 +3368,7 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
+				const file = this.getTFileFromLeaf(leaf);
 				const adapter = this.app.vault.adapter;
 				// @ts-ignore
 				const vaultDir = adapter.basePath;
@@ -3672,7 +3642,7 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				// @ts-ignore
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
+				const file = this.getTFileFromLeaf(leaf);
 				const uuid = this.findClosestResource(file, true);
 				if (uuid === undefined) {
 					new Notice(`Next was not found`);
@@ -3689,7 +3659,7 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				// @ts-ignore
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
+				const file = this.getTFileFromLeaf(leaf);
 				const uuid = this.findClosestResource(file);
 				if (uuid === undefined) {
 					new Notice(`Prev was not found`);
@@ -3760,7 +3730,7 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
+				const file = this.getTFileFromLeaf(leaf);
 				const uuid = file.basename;
 				const cache = this.getFileCacheFromUUID(uuid);
 				if (cache === undefined) {
@@ -3974,7 +3944,7 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: () => {
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getFileFromLeaf(leaf);
+				const file = this.getTFileFromLeaf(leaf);
 				// @ts-ignore
 				const uuid = file.basename;
 				const parent = file.parent.name;
@@ -4552,7 +4522,7 @@ export default class MyPlugin extends Plugin {
 	gotoSectionGeneric(leaf, section) {
 		const view = leaf.view;
 		const editor = view.editor;
-		const file = this.getFileFromLeaf(leaf);
+		const file = this.getTFileFromLeaf(leaf);
 		const filemd = this.getFileMDFromUUID(file.basename);
 
 		let offset = undefined;
