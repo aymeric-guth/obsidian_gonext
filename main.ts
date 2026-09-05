@@ -66,7 +66,9 @@ class File {
 	}
 }
 
-class FileMD extends File {
+class FileMD {
+	public f: TFile;
+	public path: string;
 	public cache: CachedMetadata;
 	public type: string;
 	public name: string;
@@ -77,18 +79,20 @@ class FileMD extends File {
 	public outlinks: [string] = [];
 
 	constructor(f: TFile, cache: CachedMetadata) {
-		super(f);
+		Assert.True(!Helper.isNil(f), "'f' must be defined");
+		this.f = f;
+		this.path = this.f.path;
+
+		Assert.True(!Helper.isNil(cache), "'cache' must be defined");
+		this.cache = cache;
 
 		const parent = this.f.parent;
-		Assert.True(parent !== undefined, "'parent' must be defined");
+		Assert.True(!Helper.isNil(parent), "'parent' must be defined");
 
 		Assert.True(
 			f.extension === "md",
 			`file must be MD\nGot f: '${this.path}'`,
 		);
-
-		Assert.True(cache !== undefined, "'cache' must be defined");
-		this.cache = cache;
 
 		this.type = parent.name;
 		Assert.True(
@@ -569,6 +573,7 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 	constructor(
 		app: App,
 		private entries: IndexLinkEntry[],
+		private sourcePath: string,
 		private onChooseEntry?: (entry: IndexLinkEntry) => void,
 	) {
 		super(app);
@@ -3954,7 +3959,7 @@ export default class MyPlugin extends Plugin {
 
 					if (text.slice(0, 7) === "Assets/") {
 						file = this.app.vault.getAbstractFileByPath(text);
-						if (Helper.nilCheck(file)) {
+						if (Helper.isNil(file)) {
 							return;
 						}
 
@@ -4654,7 +4659,7 @@ export default class MyPlugin extends Plugin {
 }
 
 export const Helper = {
-	nilCheck(val: any): boolean {
+	isNil(val: any): boolean {
 		return val === undefined || val === null;
 	},
 
