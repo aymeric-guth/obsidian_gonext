@@ -94,9 +94,12 @@ class FileMD {
 			`file must be MD\nGot f: '${this.path}'`,
 		);
 
+		Assert.True(!Helper.isNil(cache), "'cache' must be defined");
+		this.cache = cache;
+
 		this.type = parent.name;
 		Assert.True(
-			["Actions", "Notes", "Verbatim"].contains(this.type),
+			["Actions", "Notes", "Verbatims"].contains(this.type),
 			`f: ${this.path} type: ${this.type} not supported`,
 		);
 
@@ -573,8 +576,6 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 	constructor(
 		app: App,
 		private entries: IndexLinkEntry[],
-		private sourcePath: string,
-		private onChooseEntry?: (entry: IndexLinkEntry) => void,
 	) {
 		super(app);
 		this.setPlaceholder("Search index links...");
@@ -716,7 +717,7 @@ export default class MyPlugin extends Plugin {
 	taskInStatusBar: HTMLElement;
 	api: any;
 	fileMDInventory: { [id: string]: FileMD } = {};
-	fileMDByTypeInventory: { [id: string]: [FileMD] } = {};
+	fileMDByTypeInventory: { [type: string]: [FileMD] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -805,34 +806,89 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getFileFromUUID(_id: string): TFile {
+		Assert.True(
+			!Helper.isNil(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileFromUUID`,
+		);
+
 		const filemd = this.fileMDInventory[_id];
+		if (filemd === undefined) {
+			console.warn(`getFileFromUUID undefined for uuid: ${_id}`);
+			return;
+		}
+
 		return filemd.f;
 	}
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
+		Assert.True(
+			!Helper.isNil(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileCacheFromUUID`,
+		);
+
 		const filemd = this.fileMDInventory[_id];
+		if (filemd === undefined) {
+			console.warn(`getFileCacheFromUUID undefined for uuid: ${_id}`);
+			return;
+		}
+
 		return filemd.cache;
 	}
 
 	getFileMDFromUUID(_id: string): FileMD {
-		return this.fileMDInventory[_id];
+		Assert.True(
+			!Helper.isNil(_id) && Helper.isUUID(_id),
+			`pre-conditions failed for getFileMDFromUUID`,
+		);
+
+		const filemd = this.fileMDInventory[_id];
+		if (filemd === undefined) {
+			console.warn(`getFileMDFromUUID undefined for uuid: ${_id}`);
+			return;
+		}
+
+		return filemd;
 	}
 
 	getFileMDFromTFile(file: TFile): FileMD {
+		Assert.True(
+			!Helper.isNil(file) &&
+				!Helper.isNil(file.basename) &&
+				Helper.isUUID(file.basename),
+			`pre-conditions failed for getFileMDFromTFile`,
+		);
 		const uuid = new UUID(file.basename);
-		return this.fileMDInventory[uuid._uuid];
+		const filemd = this.fileMDInventory[uuid._uuid];
+		if (filemd === undefined) {
+			console.warn(`getFileMDFromTFile undefined for file: ${file.path}`);
+			return;
+		}
+
+		return filemd;
 	}
 
 	getFileMDFromLeaf(leaf: WorkspaceLeaf): FileMD {
-		let file = undefined;
-		try {
-			// @ts-ignore
-			file = leaf.view.file;
-		} catch {
-			return undefined;
+		Assert.True(
+			!Helper.isNil(leaf) && !Helper.isNil(leaf.view),
+			`pre-conditions failed for getFileMDFromLeaf`,
+		);
+
+		// @ts-ignore
+		const file = leaf.view.file;
+		if (Helper.isNil(file)) {
+			return;
 		}
 
 		return this.getFileMDFromTFile(file);
+	}
+
+	setFileMD(filemd: FileMD): void {
+		Assert.True(
+			!Helper.isNil(filemd) && !Helper.isNil(filemd.uuid),
+			`pre-conditions failed for setfFileMD`,
+		);
+
+		this.fileMDInventory[filemd.uuid] = filemd;
 	}
 
 	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
@@ -864,7 +920,7 @@ export default class MyPlugin extends Plugin {
 				// Verbatims/ et Actions/ sont ignorés
 				const parent = file.parent;
 
-				if (parent.name != "Verbatim") {
+				if (parent.name != "Verbatims") {
 					continue;
 				}
 
@@ -1035,7 +1091,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const parent = f.parent;
-			if (parent.name === "Verbatim") {
+			if (parent.name === "Verbatims") {
 				verbatims[f.basename] = [f, cache];
 				continue;
 			} else if (parent.name != "Notes") {
@@ -1907,26 +1963,18 @@ export default class MyPlugin extends Plugin {
 				return;
 			}
 
-			new IndexLinkSuggestModal(
-				this.app,
-				nodes,
-				INDEX_NOTE_PATH,
-				(node) => {
-					this.linkTopicToNode(logFile, logDate, topic, node).catch(
-						(error) => {
-							console.error(
-								"Unable to link topic to node",
-								error,
-							);
-							new Notice(
-								error instanceof Error
-									? error.message
-									: "Unable to link topic to node",
-							);
-						},
-					);
-				},
-			).open();
+			new IndexLinkSuggestModal(this.app, nodes, (node) => {
+				this.linkTopicToNode(logFile, logDate, topic, node).catch(
+					(error) => {
+						console.error("Unable to link topic to node", error);
+						new Notice(
+							error instanceof Error
+								? error.message
+								: "Unable to link topic to node",
+						);
+					},
+				);
+			}).open();
 		}).open();
 	}
 
@@ -2075,7 +2123,7 @@ export default class MyPlugin extends Plugin {
 		return (
 			file.extension === "md" &&
 			(file.path.startsWith("Notes/") ||
-				file.path.startsWith("Verbatim/"))
+				file.path.startsWith("Verbatims/"))
 		);
 	}
 
@@ -3036,7 +3084,7 @@ export default class MyPlugin extends Plugin {
 
 					for (const node of graph[nodeId].out) {
 						const f = this.getFileFromUUID(node);
-						if (f.parent.name != "Verbatim") {
+						if (f.parent.name != "Verbatims") {
 							q.push(node);
 						} else {
 							visited.push(node);
@@ -3045,7 +3093,7 @@ export default class MyPlugin extends Plugin {
 
 					for (const node of graph[nodeId].in) {
 						const f = this.getFileFromUUID(node);
-						if (f.parent.name != "Verbatim") {
+						if (f.parent.name != "Verbatims") {
 							q.push(node);
 						} else {
 							visited.push(node);
@@ -3061,7 +3109,7 @@ export default class MyPlugin extends Plugin {
 						continue;
 					}
 
-					if (f.parent.name != "Verbatim") {
+					if (f.parent.name != "Verbatims") {
 						continue;
 					}
 
@@ -3146,18 +3194,12 @@ export default class MyPlugin extends Plugin {
 			id: "search-index-links",
 			name: "Search Index Links",
 			callback: () => {
-				const graph = this.buildNotesGraph();
-
 				const entries = this.getIndexLinkEntries();
 				if (entries === null) {
 					return;
 				}
 
-				new IndexLinkSuggestModal(
-					this.app,
-					entries,
-					INDEX_NOTE_PATH,
-				).open();
+				new IndexLinkSuggestModal(this.app, entries).open();
 			},
 		});
 
@@ -3315,7 +3357,7 @@ export default class MyPlugin extends Plugin {
 					name = uuid;
 				}
 
-				if (parent === "Verbatim") {
+				if (parent === "Verbatims") {
 					if (!(await adapter.exists(`${Paths.Assets}/${uuid}/`))) {
 						await this.app.vault.adapter.mkdir(
 							`${Paths.Assets}/${uuid}/`,
@@ -4021,12 +4063,13 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				const filemd = this.getFileMDFromLeaf(leaf);
+
 				Assert.True(
 					filemd != undefined,
 					`filemd should be defined at this point`,
 				);
 
-				if (["Verbatim", "Notes", "Actions"].contains(filemd.type)) {
+				if (["Verbatims", "Notes", "Actions"].contains(filemd.type)) {
 					await navigator.clipboard.writeText(filemd.uuid);
 				} else if (
 					Helper.isUUID(filemd.type) &&
@@ -4057,7 +4100,6 @@ export default class MyPlugin extends Plugin {
 			this.patchNativeSplitRightCommand();
 			this.startBacklinkTitleDecorator();
 
-			const dtin = new Date();
 			for (const f of this.app.vault.getFiles()) {
 				if (f.extension !== "md") {
 					continue;
@@ -4071,13 +4113,8 @@ export default class MyPlugin extends Plugin {
 					continue;
 				}
 
-				this.fileMDInventory[filemd.uuid] = filemd;
+				this.setFileMD(filemd);
 			}
-			const dtout = new Date();
-
-			console.log(
-				`filemd cache overlay took ${dtout.getTime() - dtin.getTime()}`,
-			);
 
 			this.reconcileAllHeadingAliases().catch((error) => {
 				console.error("Unable to reconcile heading aliases", error);
@@ -4093,6 +4130,8 @@ export default class MyPlugin extends Plugin {
 				},
 			),
 		);
+
+		this.registerEvent(this.app.metadataCache.on("resolved", () => {}));
 
 		this.registerEvent(
 			this.app.metadataCache.on("changed", (file: TFile) => {
@@ -4115,14 +4154,12 @@ export default class MyPlugin extends Plugin {
 		this.registerEvent(
 			this.app.vault.on("create", (file: TAbstractFile) => {
 				// trigger un metadataCache.on modified
-				// console.log("vault.on - create");
 			}),
 		);
 
 		this.registerEvent(
 			this.app.vault.on("modify", (file: TAbstractFile) => {
 				// trigger un metadataCache.on modified
-				// console.log("vault.on - modify");
 			}),
 		);
 
@@ -4146,8 +4183,14 @@ export default class MyPlugin extends Plugin {
 			this.app.vault.on(
 				"rename",
 				(file: TAbstractFile, oldPath: string) => {
-					// trigger un metadataCache.on modified
-					// console.log("vault.on - rename");
+					if (!(file instanceof TFile)) {
+						return;
+					}
+
+					const uuid = new UUID(file.basename);
+					const filemd = this.getFileMDFromUUID(uuid._uuid);
+					filemd.f = file;
+					this.setFileMD(filemd);
 				},
 			),
 		);
@@ -4320,7 +4363,7 @@ export default class MyPlugin extends Plugin {
 				} else {
 					text = `(N) ${text}`;
 				}
-			} else if (filemd.type === "Verbatim") {
+			} else if (filemd.type === "Verbatims") {
 				if (text === undefined) {
 					text = `(V) ${filemd.uuid}`;
 				} else {
@@ -4460,7 +4503,7 @@ export default class MyPlugin extends Plugin {
 
 		if (filemd.type === "Notes") {
 			offset = this.locateSection(file, section.notes);
-		} else if (filemd.type === "Verbatim") {
+		} else if (filemd.type === "Verbatims") {
 			offset = this.locateSection(file, section.verbatim);
 		} else if (filemd.type === "Actions") {
 			offset = this.locateSection(file, section.actions);
@@ -4611,7 +4654,7 @@ export default class MyPlugin extends Plugin {
 			data: "",
 		};
 
-		note.path = `${Paths.Verbatim}/${note.uuid}.md`;
+		note.path = `Verbatims/${note.uuid}.md`;
 		note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# ${name}\n## Content\n`;
 
 		if (name === undefined) {
@@ -4657,6 +4700,29 @@ export default class MyPlugin extends Plugin {
 		});
 	}
 }
+
+export const Logging = {
+	info(...values) {
+		const frame = new Error().stack?.split("\n")[2]?.trim();
+
+		const functionName =
+			frame?.match(/^at\s+(?:async\s+)?([^\s(]+)/)?.[1] ?? "<anonymous>";
+
+		console.log(`[${functionName}]`, ...values);
+	},
+
+	timeDeltaReport(dtin: Date, dtout: Date, ...values) {
+		const frame = new Error().stack?.split("\n")[2]?.trim();
+
+		const functionName =
+			frame?.match(/^at\s+(?:async\s+)?([^\s(]+)/)?.[1] ?? "<anonymous>";
+
+		console.log(
+			`[${functionName}][measurment took: ${dtout.getTime() - dtin.getTime()}]`,
+			...values,
+		);
+	},
+};
 
 export const Helper = {
 	isNil(val: any): boolean {
@@ -4759,7 +4825,7 @@ export const Assert = {
 export const Paths = {
 	Actions: "Actions",
 	Notes: "Notes",
-	Verbatim: "Verbatim",
+	Verbatims: "Verbatims",
 	Assets: "Assets",
 	Tasks: "Actions",
 };
