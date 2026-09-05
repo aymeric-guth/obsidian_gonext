@@ -55,22 +55,12 @@ class UUID {
 	}
 }
 
-class File {
-	public f: TFile;
-	public path: string;
-
-	constructor(f: TFile) {
-		Assert.True(f !== undefined, "'f' must be defined");
-		this.f = f;
-		this.path = this.f.path;
-	}
-}
-
 class FileMD {
 	public f: TFile;
 	public path: string;
 	public cache: CachedMetadata;
 	public type: string;
+	public subtype: string;
 	public name: string;
 	private _uuid: UUID;
 	public uuid: string;
@@ -79,7 +69,10 @@ class FileMD {
 	public outlinks: [string] = [];
 
 	constructor(f: TFile, cache: CachedMetadata) {
-		Assert.True(!Helper.isNil(f) && !Helper.isNil(cache));
+		Assert.True(
+			!Helper.isNil(f) && !Helper.isNil(cache),
+			"pre-conditions failed for FileMD constructor",
+		);
 		this.f = f;
 		this.path = this.f.path;
 
@@ -124,11 +117,17 @@ class FileMD {
 			}
 			this.createdAt = dt;
 		}
+
+		if (this.type === "Actions") {
+      if
+		} else if (this.type === "Notes") {
+		} else if (this.type === "Verbatims") {
+		}
 	}
 
 	getResourceName(cache: CachedMetadata): string {
 		if (
-			cache.headings === undefined ||
+			Helper.isNil(cache.headings) ||
 			cache.headings.length === 0 ||
 			cache.headings[0].level !== 1
 		) {
@@ -136,12 +135,6 @@ class FileMD {
 		}
 
 		return cache.headings[0].heading;
-	}
-}
-
-class FileNMD extends File {
-	constructor(f: TFile) {
-		super(f);
 	}
 }
 
@@ -717,7 +710,11 @@ export default class MyPlugin extends Plugin {
 	taskInStatusBar: HTMLElement;
 	api: any;
 	fileMDInventory: { [id: string]: FileMD } = {};
-	fileMDByTypeInventory: { [type: string]: [FileMD] } = {};
+	fileMDByTypeInventory = {
+		Actions: {},
+		Notes: {},
+		Verbatims: {},
+	};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -882,6 +879,15 @@ export default class MyPlugin extends Plugin {
 		return this.getFileMDFromTFile(file);
 	}
 
+	getFilesMDFromType(type: string): [FileMD] {
+		Assert.True(
+			["Actions", "Notes", "Verbatims"].contains(type),
+			"pre-conditions failed for getFilesMDFromType",
+		);
+
+		return this.fileMDByTypeInventory[type];
+	}
+
 	setFileMD(filemd: FileMD): void {
 		Assert.True(
 			!Helper.isNil(filemd) && !Helper.isNil(filemd.uuid),
@@ -889,6 +895,7 @@ export default class MyPlugin extends Plugin {
 		);
 
 		this.fileMDInventory[filemd.uuid] = filemd;
+		this.fileMDByTypeInventory[filemd.type][filemd.uuid] = filemd;
 	}
 
 	processVerbatimLinks(cache, f, graph, verbatims, tPos, direction, uuid) {
@@ -4096,6 +4103,7 @@ export default class MyPlugin extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			console.log("workspace - layout-ready");
+			const dtin = new Date();
 			this.patchNativeLinkSuggestionSort();
 			this.patchNativeSplitRightCommand();
 			this.startBacklinkTitleDecorator();
@@ -4119,6 +4127,9 @@ export default class MyPlugin extends Plugin {
 			this.reconcileAllHeadingAliases().catch((error) => {
 				console.error("Unable to reconcile heading aliases", error);
 			});
+
+			Logging.timeDeltaReport(dtin);
+			console.log(this.fileMDByTypeInventory);
 		});
 
 		this.registerEvent(
@@ -4712,6 +4723,10 @@ export const Logging = {
 	},
 
 	timeDeltaReport(dtin: Date, dtout: Date, ...values) {
+		if (dtout === undefined) {
+			dtout = new Date();
+		}
+
 		const frame = new Error().stack?.split("\n")[2]?.trim();
 
 		const functionName =
@@ -4792,6 +4807,27 @@ export const Helper = {
 			!Number.isNaN(dt.getTime()) && dt.toISOString().slice(0, 10) === val
 		);
 	},
+
+	isDateDay(val: string): boolean {
+		if (typeof val !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+			return false;
+		} 
+
+    return true;
+	},
+
+	isDateWeek(val: string): boolean {
+    return false;
+	},
+
+	isDateMonth(val: string): boolean {
+    return false;
+	},
+
+	isDateYear(val: string): boolean {
+    return false;
+	},
+
 };
 
 class ValidationError extends Error {
