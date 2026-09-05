@@ -92,7 +92,7 @@ class FileMD extends File {
 
 		this.type = parent.name;
 		Assert.True(
-			["Actions", "Notes", "Verbatim"].contains(this.type),
+			["Actions", "Notes", "Verbatims"].contains(this.type),
 			`f: ${this.path} type: ${this.type} not supported`,
 		);
 
@@ -913,7 +913,7 @@ export default class MyPlugin extends Plugin {
 				// Verbatims/ et Actions/ sont ignorés
 				const parent = file.parent;
 
-				if (parent.name != "Verbatim") {
+				if (parent.name != "Verbatims") {
 					continue;
 				}
 
@@ -1084,7 +1084,7 @@ export default class MyPlugin extends Plugin {
 			}
 
 			const parent = f.parent;
-			if (parent.name === "Verbatim") {
+			if (parent.name === "Verbatims") {
 				verbatims[f.basename] = [f, cache];
 				continue;
 			} else if (parent.name != "Notes") {
@@ -2116,7 +2116,7 @@ export default class MyPlugin extends Plugin {
 		return (
 			file.extension === "md" &&
 			(file.path.startsWith("Notes/") ||
-				file.path.startsWith("Verbatim/"))
+				file.path.startsWith("Verbatims/"))
 		);
 	}
 
@@ -3077,7 +3077,7 @@ export default class MyPlugin extends Plugin {
 
 					for (const node of graph[nodeId].out) {
 						const f = this.getFileFromUUID(node);
-						if (f.parent.name != "Verbatim") {
+						if (f.parent.name != "Verbatims") {
 							q.push(node);
 						} else {
 							visited.push(node);
@@ -3086,7 +3086,7 @@ export default class MyPlugin extends Plugin {
 
 					for (const node of graph[nodeId].in) {
 						const f = this.getFileFromUUID(node);
-						if (f.parent.name != "Verbatim") {
+						if (f.parent.name != "Verbatims") {
 							q.push(node);
 						} else {
 							visited.push(node);
@@ -3102,7 +3102,7 @@ export default class MyPlugin extends Plugin {
 						continue;
 					}
 
-					if (f.parent.name != "Verbatim") {
+					if (f.parent.name != "Verbatims") {
 						continue;
 					}
 
@@ -3350,7 +3350,7 @@ export default class MyPlugin extends Plugin {
 					name = uuid;
 				}
 
-				if (parent === "Verbatim") {
+				if (parent === "Verbatims") {
 					if (!(await adapter.exists(`${Paths.Assets}/${uuid}/`))) {
 						await this.app.vault.adapter.mkdir(
 							`${Paths.Assets}/${uuid}/`,
@@ -4062,7 +4062,7 @@ export default class MyPlugin extends Plugin {
 					`filemd should be defined at this point`,
 				);
 
-				if (["Verbatim", "Notes", "Actions"].contains(filemd.type)) {
+				if (["Verbatims", "Notes", "Actions"].contains(filemd.type)) {
 					await navigator.clipboard.writeText(filemd.uuid);
 				} else if (
 					Helper.isUUID(filemd.type) &&
@@ -4124,11 +4124,7 @@ export default class MyPlugin extends Plugin {
 			),
 		);
 
-		this.registerEvent(
-			this.app.metadataCache.on("resolved", () => {
-				console.log("metadataCache - resolved");
-			}),
-		);
+		this.registerEvent(this.app.metadataCache.on("resolved", () => {}));
 
 		this.registerEvent(
 			this.app.metadataCache.on("changed", (file: TFile) => {
@@ -4151,14 +4147,12 @@ export default class MyPlugin extends Plugin {
 		this.registerEvent(
 			this.app.vault.on("create", (file: TAbstractFile) => {
 				// trigger un metadataCache.on modified
-				// console.log("vault.on - create");
 			}),
 		);
 
 		this.registerEvent(
 			this.app.vault.on("modify", (file: TAbstractFile) => {
 				// trigger un metadataCache.on modified
-				// console.log("vault.on - modify");
 			}),
 		);
 
@@ -4182,8 +4176,14 @@ export default class MyPlugin extends Plugin {
 			this.app.vault.on(
 				"rename",
 				(file: TAbstractFile, oldPath: string) => {
-					// trigger un metadataCache.on modified
-					// console.log("vault.on - rename");
+					if (!(file instanceof TFile)) {
+						return;
+					}
+
+					const uuid = new UUID(file.basename);
+					const filemd = this.getFileMDFromUUID(uuid._uuid);
+					filemd.f = file;
+					this.setFileMD(filemd);
 				},
 			),
 		);
@@ -4356,7 +4356,7 @@ export default class MyPlugin extends Plugin {
 				} else {
 					text = `(N) ${text}`;
 				}
-			} else if (filemd.type === "Verbatim") {
+			} else if (filemd.type === "Verbatims") {
 				if (text === undefined) {
 					text = `(V) ${filemd.uuid}`;
 				} else {
@@ -4496,7 +4496,7 @@ export default class MyPlugin extends Plugin {
 
 		if (filemd.type === "Notes") {
 			offset = this.locateSection(file, section.notes);
-		} else if (filemd.type === "Verbatim") {
+		} else if (filemd.type === "Verbatims") {
 			offset = this.locateSection(file, section.verbatim);
 		} else if (filemd.type === "Actions") {
 			offset = this.locateSection(file, section.actions);
@@ -4647,7 +4647,7 @@ export default class MyPlugin extends Plugin {
 			data: "",
 		};
 
-		note.path = `${Paths.Verbatim}/${note.uuid}.md`;
+		note.path = `Verbatims/${note.uuid}.md`;
 		note.data = `---\nuuid: "${note.uuid}"\ncreated_at: "${note.created_at}"\n---\n# ${name}\n## Content\n`;
 
 		if (name === undefined) {
@@ -4818,7 +4818,7 @@ export const Assert = {
 export const Paths = {
 	Actions: "Actions",
 	Notes: "Notes",
-	Verbatim: "Verbatim",
+	Verbatims: "Verbatims",
 	Assets: "Assets",
 	Tasks: "Actions",
 };
