@@ -85,9 +85,10 @@ class FileMD {
 
 	constructor(f: TFile, cache: CachedMetadata) {
 		Assert.True(
-			!Helper.isNil(f) && !Helper.isNil(cache),
+			Helper.isNotNil(f) && Helper.isNotNil(cache),
 			"pre-conditions failed for FileMD constructor",
 		);
+
 		this.f = f;
 		this.path = this.f.path;
 
@@ -164,6 +165,14 @@ class FileMD {
 		} else {
 			Assert.True(true, `Not implemented for type: ${this.type}`);
 		}
+	}
+
+	inMainTypes(): boolean {
+		return ["Verbatims", "Actions", "Notes"].contains(this.type);
+	}
+
+	inTimescopedTypes(): boolean {
+		return Helper.isDateDay(this.name);
 	}
 
 	getResourceName(cache: CachedMetadata): string {
@@ -740,6 +749,11 @@ export default class MyPlugin extends Plugin {
 	backlinkTitleDecoratorEnabled = false;
 
 	openViewInNewTabIfNotOpened(name: string, mode?: "source" | "preview") {
+		Assert.True(
+			!Helper.isNil(name),
+			"pre-conditions failed for openViewInNewTabIfNotOpened",
+		);
+
 		const f = this.app.vault.getAbstractFileByPath(name);
 		if (f === undefined || f === null) {
 			console.warn(`file not found ${name}`);
@@ -787,7 +801,7 @@ export default class MyPlugin extends Plugin {
 
 	getBuiltinNote(name: string): FileMD | undefined {
 		Assert.True(
-			Helper.isNil(name) &&
+			Helper.isNotNil(name) &&
 				[
 					"index",
 					"journal",
@@ -809,6 +823,11 @@ export default class MyPlugin extends Plugin {
 	}
 
 	openBuiltinsNote(name: string): void {
+		Assert.True(
+			!Helper.isNil(name),
+			"pre-conditions failed for openBuiltinsNote",
+		);
+
 		const revision = this.getBuiltinNote(name);
 
 		if (Helper.isNil(revision)) {
@@ -849,7 +868,7 @@ export default class MyPlugin extends Plugin {
 
 	getRevisionsFromName(name: string, mostRecentFirst: boolean): [FileMD?] {
 		Assert.True(
-			!Helper.isNil(name),
+			Helper.isNotNil(name),
 			"pre-conditions failed for getRevisionsFromName",
 		);
 
@@ -871,40 +890,6 @@ export default class MyPlugin extends Plugin {
 		}
 
 		return revisions;
-	}
-
-	extractUUIDFromLink(link: string) {
-		Assert.True(
-			!Helper.isNil(link) && link.length >= 36,
-			"pre-conditions failed for extractUUIDFromLink",
-		);
-
-		// at this point link is either form uuid#heading || invalid
-		// we can safely assume 0:36 is the uuid
-		Assert.True(
-			Helper.isUUID(link.slice(0, 36)),
-			`extractUUIDFromLink: Invalid parameter type: link: "${link}"`,
-		);
-		if (link.length === 36) {
-			return link;
-		} else {
-			return link.slice(0, 36);
-		}
-	}
-
-	getFileFromUUID(_id: string): TFile {
-		Assert.True(
-			!Helper.isNil(_id) && Helper.isUUID(_id),
-			`pre-conditions failed for getFileFromUUID`,
-		);
-
-		const filemd = this.fileMDInventory[_id];
-		if (filemd === undefined) {
-			console.warn(`getFileFromUUID undefined for uuid: ${_id}`);
-			return;
-		}
-
-		return filemd.f;
 	}
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
@@ -981,9 +966,10 @@ export default class MyPlugin extends Plugin {
 
 	getFilesMDFromType(type: string): { [uuid: string]: FileMD } {
 		Assert.True(
-			["Actions", "Notes", "Verbatims", "Logs", "Planning"].contains(
-				type,
-			),
+			!Helper.isNil(type) &&
+				["Actions", "Notes", "Verbatims", "Logs", "Planning"].contains(
+					type,
+				),
 			"pre-conditions failed for getFilesMDFromType",
 		);
 
@@ -3152,46 +3138,67 @@ export default class MyPlugin extends Plugin {
 			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
-				const file = this.getTFileFromLeaf(leaf);
-				const adapter = this.app.vault.adapter;
-				// @ts-ignore
-				const vaultDir = adapter.basePath;
-				const uuid = file.basename;
-				const parent = file.parent.name;
-				const cache = this.getFileCacheFromUUID(uuid);
-				if (cache === undefined) {
-					console.warn(`Possible invalid frontmatter for: ${uuid}`);
+				const filemd = this.getFileMDFromLeaf(leaf);
+				if (Helper.isNil(filemd)) {
 					return;
 				}
 
-				let name = this.getResourceName(cache);
-				if (name === undefined) {
-					name = uuid;
-				}
+				const adapter = this.app.vault.adapter;
+				// @ts-ignore
+				const vaultDir = adapter.basePath;
 
-				if (parent === "Verbatims") {
-					if (!(await adapter.exists(`Assets/${uuid}/`))) {
-						await this.app.vault.adapter.mkdir(`Assets/${uuid}/`);
+				if (filemd.type === "Verbatims") {
+					if (!(await adapter.exists(`Assets/${filemd.uuid}/`))) {
+						await this.app.vault.adapter.mkdir(
+							`Assets/${filemd.uuid}/`,
+						);
 					}
-					const assetPath = `${vaultDir}/Assets/${uuid}/`;
 					const { shell } = require("electron");
-					shell.showItemInFolder(assetPath);
-				} else if (parent === "Actions") {
-					const _uuid = this.findResourceNamed(name, "Notes");
-					if (_uuid !== "") {
-						await leaf.openFile(this.getFileFromUUID(_uuid));
+					shell.showItemInFolder(
+						`${vaultDir}/Assets/${filemd.uuid}/`,
+					);
+				} else if (filemd.type === "Actions") {
+					if (filemd.inTimescopedTypes()) {
+						const candidate = this.getLogEntryNamed(filemd.name);
+						if (Helper.isNotNil(candidate)) {
+							await leaf.openFile(candidate.f);
+						} else {
+							new Notice(`No Log Entry for: ${filemd.name}`);
+							return;
+						}
 					} else {
-						new Notice(`No Log Entry for: ${name}`);
+						const candidate = this.findNoteNamed(filemd.name);
+						if (Helper.isNotNil(candidate)) {
+							await leaf.openFile(candidate.f);
+						} else {
+							new Notice(
+								`No corresponding Note for: ${filemd.name}`,
+							);
+							return;
+						}
 					}
-				} else if (parent === "Notes") {
-					const _uuid = this.findResourceNamed(name, "Actions");
-					if (_uuid !== "") {
-						await leaf.openFile(this.getFileFromUUID(_uuid));
+				} else if (filemd.type === "Notes") {
+					if (filemd.inTimescopedTypes()) {
+						const candidate = this.getPlanningEntryNamed(
+							filemd.name,
+						);
+						if (Helper.isNotNil(candidate)) {
+							await leaf.openFile(candidate.f);
+						} else {
+							new Notice(`No Planning Entry for: ${filemd.name}`);
+							return;
+						}
 					} else {
-						new Notice(`No Action for: ${name}`);
+						const candidate = this.findActionNamed(filemd.name);
+						if (Helper.isNotNil(candidate)) {
+							await leaf.openFile(candidate.f);
+						} else {
+							new Notice(
+								`No corresponding Action for: ${filemd.name}`,
+							);
+							return;
+						}
 					}
-				} else if (parent !== "Actions" && parent !== "Notes") {
-					new Notice(`Unsuported type: ${parent}`);
 				}
 			},
 		});
@@ -3782,7 +3789,7 @@ export default class MyPlugin extends Plugin {
 					} else {
 						let _id = undefined;
 						try {
-							_id = this.extractUUIDFromLink(text);
+							_id = Helper.extractUUIDFromLink(text);
 						} catch {
 							new Notice(
 								`Unaible to process clipboard: ${text} `,
@@ -3790,7 +3797,8 @@ export default class MyPlugin extends Plugin {
 							return;
 						}
 
-						file = this.getFileFromUUID(_id);
+						const filemd = this.getFileMDFromUUID(_id);
+						file = filemd.f;
 						Assert.True(
 							file !== undefined,
 							`getFileFromUUID: returned undefined for uuid: ${_id} `,
@@ -3838,7 +3846,7 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
-				if (["Verbatims", "Notes", "Actions"].contains(filemd.type)) {
+				if (filemd.inMainTypes()) {
 					await navigator.clipboard.writeText(filemd.uuid);
 				} else if (
 					Helper.isUUID(filemd.type) &&
@@ -4195,49 +4203,6 @@ export default class MyPlugin extends Plugin {
 		}
 	}
 
-	// open asset
-	findResourceNamed(name: string, path: string): string {
-		// @ts-ignore
-		const candidates = [];
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
-			}
-
-			const parent = f.parent;
-			if (parent.name != path) {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const _name = this.getResourceName(cache);
-			if (_name === undefined) {
-				continue;
-			}
-
-			if (_name !== name) {
-				continue;
-			}
-
-			candidates.push([f, cache]);
-		}
-
-		if (candidates === undefined || candidates.length === 0) {
-			return "";
-		} else {
-			return candidates[0][0].basename;
-		}
-	}
-
 	getTimeScopedNamed(name: string, subtype: string): FileMD | undefined {
 		Assert.True(
 			!Helper.isNil(name) &&
@@ -4266,6 +4231,38 @@ export default class MyPlugin extends Plugin {
 
 	getLogEntryNamed(name: string): FileMD | undefined {
 		return this.getTimeScopedNamed(name, "Logs");
+	}
+
+	findResourceNamed(name: string, type: string): FileMD | undefined {
+		Assert.True(
+			Helper.isNotNil(name) &&
+				Helper.isNotDate(name) &&
+				["Actions", "Notes"].contains(type),
+			"pre-conditions failed for getActionNamed",
+		);
+
+		const revisions = this.getRevisionsFromName(name, true);
+		if (revisions.length === 0) {
+			return;
+		}
+
+		let candidate = undefined;
+		for (const filemd of revisions) {
+			if (filemd.type === type) {
+				candidate = filemd;
+				break;
+			}
+		}
+
+		return candidate;
+	}
+
+	findActionNamed(name: string): FileMD | undefined {
+		return this.findResourceNamed(name, "Actions");
+	}
+
+	findNoteNamed(name: string): FileMD | undefined {
+		return this.findResourceNamed(name, "Notes");
 	}
 
 	openPlanningEntryNamed(name: string): void {
@@ -4544,6 +4541,25 @@ export const Logging = {
 };
 
 export const Helper = {
+	extractUUIDFromLink(link: string) {
+		Assert.True(
+			!Helper.isNil(link) && link.length >= 36,
+			"pre-conditions failed for extractUUIDFromLink",
+		);
+
+		// at this point link is either form uuid#heading || invalid
+		// we can safely assume 0:36 is the uuid
+		Assert.True(
+			Helper.isUUID(link.slice(0, 36)),
+			`extractUUIDFromLink: Invalid parameter type: link: "${link}"`,
+		);
+		if (link.length === 36) {
+			return link;
+		} else {
+			return link.slice(0, 36);
+		}
+	},
+
 	getTodaysDate(): string {
 		const now = new Date();
 		return now.toISOString().slice(0, 10);
@@ -4551,6 +4567,10 @@ export const Helper = {
 
 	isNil(val: any): boolean {
 		return val === undefined || val === null;
+	},
+
+	isNotNil(val: any): boolean {
+		return val != undefined && val != null;
 	},
 
 	roundToOneDecimal(val: number): number {
@@ -4659,6 +4679,10 @@ export const Helper = {
 			Helper.isDateMonth(val) ||
 			Helper.isDateYear(val)
 		);
+	},
+
+	isNotDate(val: string): boolean {
+		return !Helper.isDate(val);
 	},
 };
 
