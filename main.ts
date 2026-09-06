@@ -630,16 +630,6 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 		}
 
 		return leaf.view.file;
-
-		// let file = undefined;
-		// try {
-		// 	// @ts-ignore
-		// 	file = leaf.view.file;
-		// } catch {
-		// 	return undefined;
-		// }
-		// // @ts-ignore
-		// return this.app.vault.getAbstractFileByPath(file);
 	}
 
 	openViewInNewTabIfNotOpened(name: string) {
@@ -795,23 +785,51 @@ export default class MyPlugin extends Plugin {
 		});
 	}
 
+	getBuiltinNote(name: string): FileMD | undefined {
+		Assert.True(
+			Helper.isNil(name) &&
+				[
+					"index",
+					"journal",
+					"planning",
+					"next actions",
+					"waiting for",
+					"someday maybe",
+				].contains(name),
+			"pre-conditions failed for getBuiltinsNote",
+		);
+
+		const revisions = this.getRevisionsFromName(name, true);
+		if (revisions.length === 0) {
+			Logging.info(`'${name}' not found`);
+			return;
+		}
+
+		return revisions[0];
+	}
+
+	openBuiltinsNote(name: string): void {
+		const revision = this.getBuiltinNote(name);
+
+		if (Helper.isNil(revision)) {
+			return;
+		}
+
+		this.openViewInNewTabIfNotOpened(revision.path);
+	}
+
 	// implicit markdown file
 	getTFileFromLeaf(leaf: WorkspaceLeaf): TFile | undefined {
+		Assert.True(
+			!Helper.isNil(leaf),
+			"pre-conditions failed for getTFileFromLeaf",
+		);
+
 		if (!(leaf.view instanceof MarkdownView)) {
-			return undefined;
+			return;
 		}
 
 		return leaf.view.file;
-
-		// let file = undefined;
-		// try {
-		// 	// @ts-ignore
-		// 	file = leaf.view.file;
-		// } catch {
-		// 	return undefined;
-		// }
-		// // @ts-ignore
-		// return this.app.vault.getAbstractFileByPath(file);
 	}
 
 	getAllRevisions(): { [name: string]: [FileMD?] } {
@@ -829,20 +847,27 @@ export default class MyPlugin extends Plugin {
 		return revisions;
 	}
 
-	getRevisionsFromName(name: string): [FileMD?] {
+	getRevisionsFromName(name: string, mostRecentFirst: boolean): [FileMD?] {
 		Assert.True(
 			!Helper.isNil(name),
 			"pre-conditions failed for getRevisionsFromName",
 		);
+
 		const revisions = this.revisionsInventory[name];
 		if (revisions === undefined) {
 			return [];
 		}
 
 		if (revisions.length > 1) {
-			revisions.sort(
-				(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
-			);
+			if (mostRecentFirst) {
+				revisions.sort(
+					(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+				);
+			} else {
+				revisions.sort(
+					(a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+				);
+			}
 		}
 
 		return revisions;
@@ -940,14 +965,13 @@ export default class MyPlugin extends Plugin {
 		return filemd;
 	}
 
-	getFileMDFromLeaf(leaf: WorkspaceLeaf): FileMD {
+	getFileMDFromLeaf(leaf: WorkspaceLeaf): FileMD | undefined {
 		Assert.True(
 			!Helper.isNil(leaf) && !Helper.isNil(leaf.view),
 			`pre-conditions failed for getFileMDFromLeaf`,
 		);
 
-		// @ts-ignore
-		const file = leaf.view.file;
+		const file = this.getTFileFromLeaf(leaf);
 		if (Helper.isNil(file)) {
 			return;
 		}
@@ -1408,14 +1432,11 @@ export default class MyPlugin extends Plugin {
 
 	findClosestDate(filemd: FileMD, next = false) {
 		Assert.True(
-			!Helper.isNil(filemd) && Helper.isDate(filemd.name),
+			!Helper.isNil(filemd) &&
+				Helper.isDate(filemd.name) &&
+				["Actions", "Notes"].contains(filemd.type),
 			"pre-conditions failed for findClosestDate",
 		);
-
-		if (filemd.type !== "Actions" && filemd.type !== "Notes") {
-			new Notice(`Unsuported type: ${filemd.type}`);
-			return;
-		}
 
 		if (!Helper.isDateDay(filemd.name)) {
 			new Notice("Not implemented for formats yyyy, yyyy-mm, yyyy-wN");
@@ -1427,8 +1448,8 @@ export default class MyPlugin extends Plugin {
 		const target = dtOut.toISOString().substring(0, 10);
 
 		return filemd.type === "Actions"
-			? this.findPlanningEntryByDate(target)
-			: this.findLogEntryByDate(target);
+			? this.getPlanningEntryNamed(target)
+			: this.getLogEntryNamed(target);
 	}
 
 	findClosestRevision(filemd: FileMD, next = false): FileMD | undefined {
@@ -1443,8 +1464,8 @@ export default class MyPlugin extends Plugin {
 		}
 
 		const revisions = next
-			? this.findRevisions(filemd.name, false)
-			: this.findRevisions(filemd.name, true);
+			? this.getRevisionsFromName(filemd.name, false)
+			: this.getRevisionsFromName(filemd.name, true);
 
 		if (revisions.length === 1) {
 			new Notice(`Last Revision`);
@@ -1474,26 +1495,6 @@ export default class MyPlugin extends Plugin {
 		return revisions[currentPos + 1];
 	}
 
-	findNoteByName(name: string): FileMD | undefined {
-		const revisions = this.findRevisions(name, true);
-		if (revisions.length === 0) {
-			return;
-		}
-
-		return revisions[0];
-	}
-
-	findRevisions(name: string, reverse = true): [FileMD?] {
-		const revisions = this.getRevisionsFromName(name);
-		if (!reverse && revisions.length > 1) {
-			revisions.sort(
-				(a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
-			);
-		}
-
-		return revisions;
-	}
-
 	resolveIndexNode(entry: IndexLinkEntry): TFile | null {
 		const linktext = parseLinktext(entry.target);
 		const file = this.app.metadataCache.getFirstLinkpathDest(
@@ -1505,45 +1506,6 @@ export default class MyPlugin extends Plugin {
 			return null;
 		}
 		return file;
-	}
-
-	findLastRevisionOf(name: string): FileMD | undefined {
-		const revision = this.findRevisions(name, true);
-		if (revision.length === 0) {
-			return;
-		}
-
-		return revision[0];
-	}
-
-	findResourceByDate(date: string, path: string): FileMD | undefined {
-		for (const [_, filemd] of Object.entries(
-			this.getFilesMDFromType(path),
-		)) {
-			if (filemd.type != path) {
-				continue;
-			}
-
-			if (!Helper.isDate(filemd.name)) {
-				continue;
-			}
-
-			if (!Helper.isDateDay(filemd.name)) {
-				continue;
-			}
-
-			if (filemd.name === date) {
-				return filemd;
-			}
-		}
-	}
-
-	findLogEntryByDate(date: string): FileMD | undefined {
-		return this.findResourceByDate(date, "Notes");
-	}
-
-	findPlanningEntryByDate(date: string): FileMD | undefined {
-		return this.findResourceByDate(date, "Actions");
 	}
 
 	isExcludedIndexNode(entry: IndexLinkEntry): boolean {
@@ -2806,21 +2768,10 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "open-todays-daily",
-			name: "Open Today's Daily",
-			// @ts-ignore
-			callback: () => {
-				const now = new Date();
-				const nowIso = now.toISOString().slice(0, 10);
-				this.loadActionNamed(nowIso);
-			},
-		});
-
-		this.addCommand({
 			id: "find-omega-notes",
 			name: "Find Omega Notes",
 			callback: async () => {
-				const index = this.findNoteByName("index");
+				const index = this.getBuiltinNote("index");
 				if (index === undefined) {
 					new Notice(`Index was not found`);
 				}
@@ -2920,7 +2871,7 @@ export default class MyPlugin extends Plugin {
 			id: "find-omega-verbatims",
 			name: "Find Omega Verbatims",
 			callback: async () => {
-				const index = this.findNoteByName("index");
+				const index = this.getBuiltinNote("index");
 				if (index === undefined) {
 					new Notice(`Index was not found`);
 					return;
@@ -3518,9 +3469,20 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: "open-todays-planning-entry",
+			name: "Open Today's Planing Entry",
+			callback: () => this.openPlanningEntryNamed(Helper.getTodaysDate()),
+		});
+
+		this.addCommand({
+			id: "open-todays-log-entry",
+			name: "Open Today's Log Entry",
+			callback: () => this.openLogEntryNamed(Helper.getTodaysDate()),
+		});
+
+		this.addCommand({
 			id: "goto-section-1",
 			name: "Goto Section 1",
-			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				return this.gotoSectionGeneric(leaf, {
@@ -3534,7 +3496,6 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "goto-section-2",
 			name: "Goto Section 2",
-			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				return this.gotoSectionGeneric(leaf, {
@@ -3548,7 +3509,6 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "goto-section-3",
 			name: "Goto Section 3",
-			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				return this.gotoSectionGeneric(leaf, {
@@ -3562,7 +3522,6 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "goto-section-4",
 			name: "Goto Section 4",
-			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				return this.gotoSectionGeneric(leaf, {
@@ -3573,107 +3532,39 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: "goto-topic",
-			name: "Goto Topic",
-			// @ts-ignore
-			callback: async () => {
-				const leaf = this.app.workspace.getLeaf();
-				const file = this.getTFileFromLeaf(leaf);
-				const uuid = file.basename;
-				const cache = this.getFileCacheFromUUID(uuid);
-				if (cache === undefined) {
-					console.warn(`Cache not available for ${uuid}`);
-					return;
-				}
-
-				const candidates = [];
-				for (const heading of cache.headings) {
-					if (heading.level === 3) {
-						candidates.push(heading);
-					}
-				}
-
-				new Notice("Note implemented");
-				return;
-			},
-		});
-
-		this.addCommand({
 			id: "open-index",
 			name: "Open Index",
-			// @ts-ignore
-			callback: () => {
-				const index = this.findLastRevisionOf("index");
-				if (Helper.isNil(index)) {
-					new Notice(`Index not found`);
-					return;
-				}
-
-				this.openViewInNewTabIfNotOpened(index.path);
-			},
+			callback: () => this.openBuiltinsNote("index"),
 		});
 
 		this.addCommand({
 			id: "open-journal",
 			name: "Open Journal",
-			// @ts-ignore
-			callback: () => {
-				const journal = this.findLastRevisionOf("journal");
-				if (Helper.isNil(journal)) {
-					new Notice("No Journal found");
-					return;
-				}
-
-				this.openViewInNewTabIfNotOpened(journal.path);
-			},
+			callback: () => this.openBuiltinsNote("journal"),
 		});
 
 		this.addCommand({
 			id: "open-planning",
 			name: "Open Planning",
-			// @ts-ignore
-			callback: () => {
-				const planning = this.findLastRevisionOf("planning");
-				if (Helper.isNil(planning)) {
-					new Notice("No Planning found");
-					return;
-				}
-
-				this.openViewInNewTabIfNotOpened(planning.path);
-			},
+			callback: () => this.openBuiltinsNote("planning"),
 		});
 
 		this.addCommand({
 			id: "open-next_actions",
 			name: "Open Next Actions",
-			// @ts-ignore
-			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/ab7aec92-2273-40bc-9632-da70937b5575.md",
-				);
-			},
-		});
-
-		this.addCommand({
-			id: "open-someday_maybe",
-			name: "Open Someday Maybe",
-			// @ts-ignore
-			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/e7b605b9-4d3a-4c17-bf4e-e7f1a51f7a30.md",
-				);
-			},
+			callback: () => this.openBuiltinsNote("next actions"),
 		});
 
 		this.addCommand({
 			id: "open-waiting_for",
 			name: "Open Waiting For",
-			// @ts-ignore
-			callback: () => {
-				this.openViewInNewTabIfNotOpened(
-					"Notes/7a13d7ac-732b-4cec-91f0-1498c824b82e.md",
-				);
-			},
+			callback: () => this.openBuiltinsNote("waiting for"),
+		});
+
+		this.addCommand({
+			id: "open-someday_maybe",
+			name: "Open Someday Maybe",
+			callback: () => this.openBuiltinsNote("someday maybe"),
 		});
 
 		this.addCommand({
@@ -3682,56 +3573,51 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				const today = Helper.getTodaysDate();
 
-				let logToday = undefined;
+				let filemd = undefined;
 				for (const [_, entry] of Object.entries(
 					this.getFilesMDFromType("Logs"),
 				)) {
 					if (entry.name === today) {
-						logToday = entry;
+						filemd = entry;
 						break;
 					}
 				}
 
-				if (Helper.isNil(logToday)) {
-					return;
-				}
-
-				const logEntries = this.getDatedNotes((date) => date === today);
-				if (logEntries.length > 1) {
-					new Notice(
-						`Multiple log entries found for today: ${today}`,
-					);
-					return;
-				}
-
-				if (logEntries.length === 0) {
+				if (Helper.isNil(filemd)) {
 					const file = await this.createLogsFile(today);
+					// potentielle desync avec le cache
 					await this.openFileInExistingOrNewLeaf(file);
 					return;
 				}
 
-				const file = logEntries[0].file;
-				const markdown = await this.app.vault.cachedRead(file);
-				if (this.getLogEntryDate(file, markdown) !== today) {
-					new Notice(`Today's log entry is not ready: ${today}`);
+				const cache = filemd.cache;
+				if (Helper.isNil(cache.headings)) {
+					await this.openFileInExistingOrNewLeaf(filemd.f);
 					return;
 				}
 
-				const topics = this.getTopicsFromMarkdown(markdown).sort(
-					(left, right) => left.localeCompare(right),
-				);
+				const topics = [];
+
+				for (const heading of cache.headings) {
+					if (heading.level === 3) {
+						topics.push(heading.heading);
+					}
+				}
+				topics.sort((a: string, b: string) => a.localeCompare(b));
+
 				if (topics.length === 1) {
-					await this.openLogAtTopic(file, topics[0]);
+					await this.openLogAtTopic(filemd.f, topics[0]);
 					return;
-				}
+				} else {
+					await this.openFileInExistingOrNewLeaf(filemd.f);
 
-				await this.openFileInExistingOrNewLeaf(file);
-				if (topics.length === 0) {
-					return;
+					if (topics.length === 0) {
+						return;
+					}
 				}
 
 				new TopicSuggestModal(this.app, topics, (topic) => {
-					this.openLogAtTopic(file, topic).catch((error) => {
+					this.openLogAtTopic(filemd.f, topic).catch((error) => {
 						console.error("Unable to open log topic", error);
 						new Notice(
 							error instanceof Error
@@ -3944,15 +3830,13 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "copy-uuid",
 			name: "Copy UUID",
-			// @ts-ignore
 			callback: async () => {
 				const leaf = this.app.workspace.getLeaf();
 				const filemd = this.getFileMDFromLeaf(leaf);
 
-				Assert.True(
-					filemd != undefined,
-					`filemd should be defined at this point`,
-				);
+				if (Helper.isNil(filemd)) {
+					return;
+				}
 
 				if (["Verbatims", "Notes", "Actions"].contains(filemd.type)) {
 					await navigator.clipboard.writeText(filemd.uuid);
@@ -3968,7 +3852,6 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "safe-delete",
 			name: "Safe Delete",
-			// @ts-ignore
 			callback: () => {
 				const file = this.app.workspace.getActiveFile();
 				if (file === undefined) {
@@ -4355,39 +4238,79 @@ export default class MyPlugin extends Plugin {
 		}
 	}
 
-	loadActionNamed(name: string): boolean {
-		const candidates = [];
+	getTimeScopedNamed(name: string, subtype: string): FileMD | undefined {
+		Assert.True(
+			!Helper.isNil(name) &&
+				Helper.isDate(name) &&
+				!Helper.isNil(subtype) &&
+				["Planning", "Logs"].contains(subtype),
+			"pre-conditions failed for getTimeScopedNamed",
+		);
+
+		let candidate = undefined;
 		for (const [_, filemd] of Object.entries(
-			this.getFilesMDFromType("Actions"),
+			this.getFilesMDFromType(subtype),
 		)) {
 			if (filemd.name === name) {
-				candidates.push(filemd);
+				candidate = filemd;
+				break;
 			}
 		}
 
-		if (candidates.length === 0) {
-			return false;
-		} else if (candidates.length > 1) {
-			console.warn(`loadActionNamed: Multiple matches for: ${name}`);
-		}
-
-		this.openViewInNewTabIfNotOpened(candidates[0].f.path);
-		return true;
+		return candidate;
 	}
 
-	loadNoteNamed(name: string): boolean {
-		const filemd = this.findLastRevisionOf(name);
-		if (Helper.isNil(filemd)) {
-			return false;
-		}
-
-		this.openViewInNewTabIfNotOpened(filemd.f.path);
-		return true;
+	getPlanningEntryNamed(name: string): FileMD | undefined {
+		return this.getTimeScopedNamed(name, "Planning");
 	}
 
-	gotoSectionGeneric(leaf, section) {
+	getLogEntryNamed(name: string): FileMD | undefined {
+		return this.getTimeScopedNamed(name, "Logs");
+	}
+
+	openPlanningEntryNamed(name: string): void {
+		Assert.True(
+			!Helper.isNil(name),
+			"pre-conditions failed for openPlanningEntryNamed",
+		);
+
+		const candidate = this.getPlanningEntryNamed(name);
+		if (Helper.isNil(candidate)) {
+			return;
+		}
+
+		this.openViewInNewTabIfNotOpened(candidate.f.path);
+	}
+
+	openLogEntryNamed(name: string): void {
+		Assert.True(
+			!Helper.isNil(name) && Helper.isDateDay(name),
+			"pre-conditions failed for openLogEntryNamed",
+		);
+
+		const candidate = this.getLogEntryNamed(name);
+		if (Helper.isNil(candidate)) {
+			return;
+		}
+
+		this.openViewInNewTabIfNotOpened(candidate.f.path);
+	}
+
+	gotoSectionGeneric(
+		leaf: WorkspaceLeaf,
+		section: { [key: string]: string },
+	): void {
 		const view = leaf.view;
+		if (Helper.isNil(view)) {
+			return;
+		}
+
+		// @ts-ignore
 		const editor = view.editor;
+		if (Helper.isNil(editor)) {
+			return;
+		}
+
 		const file = this.getTFileFromLeaf(leaf);
 		const filemd = this.getFileMDFromUUID(file.basename);
 
