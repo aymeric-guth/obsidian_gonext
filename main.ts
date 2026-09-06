@@ -3,13 +3,11 @@ import {
 	App,
 	FuzzySuggestModal,
 	Plugin,
-	Workspace,
-	// @ts-ignore
-	HTMLElement,
 	addIcon,
 	CachedMetadata,
 	MarkdownView,
 	TFile,
+	TAbstractFile,
 	parseFrontMatterAliases,
 	parseLinktext,
 	Notice,
@@ -61,7 +59,7 @@ interface DatedNote {
 
 class UUID {
 	public _uuid: string;
-	constructor(candidate) {
+	constructor(candidate: string) {
 		Assert.True(
 			Helper.isUUID(candidate),
 			`candidate: ${candidate} is not a valid UUID`,
@@ -82,8 +80,8 @@ class FileMD {
 	public uuid: string;
 	public createdAt: Date;
 	public date: Date | undefined;
-	public inlinks: [string] = [];
-	public outlinks: [string] = [];
+	public inlinks: [string?] = [];
+	public outlinks: [string?] = [];
 
 	constructor(f: TFile, cache: CachedMetadata) {
 		Assert.True(
@@ -626,16 +624,22 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 		return item.alias;
 	}
 
-	getTFileFromLeaf(leaf): TFile {
-		let file = undefined;
-		try {
-			// @ts-ignore
-			file = leaf.view.file;
-		} catch {
+	getTFileFromLeaf(leaf: WorkspaceLeaf): TFile | undefined {
+		if (!(leaf.view instanceof MarkdownView)) {
 			return undefined;
 		}
-		// @ts-ignore
-		return this.app.vault.getAbstractFileByPath(file);
+
+		return leaf.view.file;
+
+		// let file = undefined;
+		// try {
+		// 	// @ts-ignore
+		// 	file = leaf.view.file;
+		// } catch {
+		// 	return undefined;
+		// }
+		// // @ts-ignore
+		// return this.app.vault.getAbstractFileByPath(file);
 	}
 
 	openViewInNewTabIfNotOpened(name: string) {
@@ -683,10 +687,6 @@ class IndexLinkSuggestModal extends FuzzySuggestModal<IndexLinkEntry> {
 	}
 
 	onChooseItem(item: IndexLinkEntry): void {
-		if (this.onChooseEntry !== undefined) {
-			this.onChooseEntry(item);
-			return;
-		}
 		this.openViewInNewTabIfNotOpened(`${item.target}.md`);
 	}
 }
@@ -728,19 +728,15 @@ const DEFAULT_SETTINGS: MyPluginSettings = {
 
 export default class MyPlugin extends Plugin {
 	settings: MyPluginSettings;
-	workspace: Workspace;
-	metadataCache: any;
-	dv: any;
 	// @ts-ignore
-	render: Render;
-	debug: boolean;
-	taskInStatusBar: HTMLElement;
 	api: any;
 	fileMDInventory: { [id: string]: FileMD } = {};
 	fileMDByTypeInventory = {
 		Actions: {},
 		Notes: {},
 		Verbatims: {},
+		Logs: {},
+		Planning: {},
 	};
 	revisionsInventory: { [name: string]: [FileMD?] } = {};
 	headingAliasTimers: Map<string, number> = new Map();
@@ -799,16 +795,23 @@ export default class MyPlugin extends Plugin {
 		});
 	}
 
-	getTFileFromLeaf(leaf): TFile {
-		let file = undefined;
-		try {
-			// @ts-ignore
-			file = leaf.view.file;
-		} catch {
+	// implicit markdown file
+	getTFileFromLeaf(leaf: WorkspaceLeaf): TFile | undefined {
+		if (!(leaf.view instanceof MarkdownView)) {
 			return undefined;
 		}
-		// @ts-ignore
-		return this.app.vault.getAbstractFileByPath(file);
+
+		return leaf.view.file;
+
+		// let file = undefined;
+		// try {
+		// 	// @ts-ignore
+		// 	file = leaf.view.file;
+		// } catch {
+		// 	return undefined;
+		// }
+		// // @ts-ignore
+		// return this.app.vault.getAbstractFileByPath(file);
 	}
 
 	getAllRevisions(): { [name: string]: [FileMD?] } {
@@ -827,6 +830,10 @@ export default class MyPlugin extends Plugin {
 	}
 
 	getRevisionsFromName(name: string): [FileMD?] {
+		Assert.True(
+			!Helper.isNil(name),
+			"pre-conditions failed for getRevisionsFromName",
+		);
 		const revisions = this.revisionsInventory[name];
 		if (revisions === undefined) {
 			return [];
@@ -843,8 +850,8 @@ export default class MyPlugin extends Plugin {
 
 	extractUUIDFromLink(link: string) {
 		Assert.True(
-			link.length >= 36,
-			`extractUUIDFromLink: Invalid parameter type: link: "${link}"`,
+			!Helper.isNil(link) && link.length >= 36,
+			"pre-conditions failed for extractUUIDFromLink",
 		);
 
 		// at this point link is either form uuid#heading || invalid
@@ -950,7 +957,9 @@ export default class MyPlugin extends Plugin {
 
 	getFilesMDFromType(type: string): { [uuid: string]: FileMD } {
 		Assert.True(
-			["Actions", "Notes", "Verbatims"].contains(type),
+			["Actions", "Notes", "Verbatims", "Logs", "Planning"].contains(
+				type,
+			),
 			"pre-conditions failed for getFilesMDFromType",
 		);
 
@@ -977,6 +986,11 @@ export default class MyPlugin extends Plugin {
 			// # 2026: (#2026-01, # 2026-w01, #2026-01-01)
 			// # 2026-01: (#2026-01-01)
 			// # 2026-w01: (#2026-01-01)
+			if (filemd.type === "Actions") {
+				this.fileMDByTypeInventory["Planning"][uuid] = filemd;
+			} else if (filemd.type === "Notes") {
+				this.fileMDByTypeInventory["Logs"][uuid] = filemd;
+			}
 		} else if (!name.endsWith(".")) {
 			if (Helper.isNil(this.revisionsInventory[name])) {
 				this.revisionsInventory[name] = [filemd];
@@ -1895,11 +1909,6 @@ export default class MyPlugin extends Plugin {
 			datedNotes.push({ file, date, cache });
 		}
 		return datedNotes;
-	}
-
-	getTodaysDate(): string {
-		const now = new Date();
-		return now.toISOString().slice(0, 10);
 	}
 
 	getLogEntryDate(file: TFile, markdown: string): string | undefined {
@@ -3671,7 +3680,21 @@ export default class MyPlugin extends Plugin {
 			id: "add-topic-to-log",
 			name: "Add Topic to Log",
 			callback: async () => {
-				const today = this.getTodaysDate();
+				const today = Helper.getTodaysDate();
+
+				let logToday = undefined;
+				for (const [_, entry] of Object.entries(
+					this.getFilesMDFromType("Logs"),
+				)) {
+					if (entry.name === today) {
+						logToday = entry;
+						break;
+					}
+				}
+
+				if (Helper.isNil(logToday)) {
+					return;
+				}
 
 				const logEntries = this.getDatedNotes((date) => date === today);
 				if (logEntries.length > 1) {
@@ -3983,6 +4006,68 @@ export default class MyPlugin extends Plugin {
 		});
 
 		this.registerEvent(
+			this.app.workspace.on("layout-change", () => {
+				return this.sneakyTabRenamer(this.app);
+			}),
+		);
+
+		this.registerEvent(
+			this.app.metadataCache.on("changed", () => {
+				return this.sneakyTabRenamer(this.app);
+			}),
+		);
+
+		///
+		this.registerEvent(
+			this.app.workspace.on(
+				"quick-preview",
+				(file: TFile, data: string) => {
+					console.log("workspace - quick-preview");
+				},
+			),
+		);
+		this.registerEvent(
+			this.app.workspace.on("resize", () => {
+				console.log("workspace - resize");
+			}),
+		);
+		this.registerEvent(
+			this.app.workspace.on(
+				"active-leaf-change",
+				(leaf: WorkspaceLeaf | null) => {
+					console.log("workspace - active-leaf-change");
+				},
+			),
+		);
+		this.registerEvent(
+			this.app.workspace.on("file-open", (file: TFile | null) => {
+				console.log("workspace - file-open");
+			}),
+		);
+		this.registerEvent(
+			this.app.workspace.on("layout-change", () => {
+				console.log("workspace - layout-change");
+			}),
+		);
+		this.registerEvent(
+			this.app.workspace.on(
+				"window-open",
+				(win: WorkspaceWindow, window: Window) => {
+					console.log("workspace - window-open");
+				},
+			),
+		);
+		this.registerEvent(
+			this.app.workspace.on(
+				"window-close",
+				(win: WorkspaceWindow, window: Window) => {
+					console.log("workspace - window-close");
+				},
+			),
+		);
+
+		///
+		this.registerEvent(
 			this.app.metadataCache.on(
 				"changed",
 				(file: TFile, _: string, cache: CachedMetadata) => {
@@ -3992,8 +4077,41 @@ export default class MyPlugin extends Plugin {
 			),
 		);
 
-		this.registerEvent(this.app.metadataCache.on("resolved", () => {}));
+		this.registerEvent(
+			this.app.vault.on("delete", (file: TAbstractFile) => {
+				if (!(file instanceof TFile)) {
+					return;
+				}
 
+				if (file.extension != "md") {
+					return;
+				}
+
+				let uuid = undefined;
+				try {
+					uuid = new UUID(file.basename);
+				} catch {
+					return;
+				}
+
+				this.deleteFileMDFromUUID(uuid._uuid);
+			}),
+		);
+
+		this.registerEvent(
+			this.app.vault.on("rename", (file: TAbstractFile, _: string) => {
+				if (!(file instanceof TFile)) {
+					return;
+				}
+
+				const uuid = new UUID(file.basename);
+				const filemd = this.getFileMDFromUUID(uuid._uuid);
+				filemd.f = file;
+				this.setFileMD(filemd);
+			}),
+		);
+
+		///
 		this.registerEvent(
 			this.app.metadataCache.on("changed", (file: TFile) => {
 				if (
@@ -4010,51 +4128,6 @@ export default class MyPlugin extends Plugin {
 					this.queueHeadingAliasSync(file);
 				}
 			}),
-		);
-
-		this.registerEvent(
-			this.app.vault.on("create", (file: TAbstractFile) => {
-				// trigger un metadataCache.on modified
-			}),
-		);
-
-		this.registerEvent(
-			this.app.vault.on("modify", (file: TAbstractFile) => {
-				// trigger un metadataCache.on modified
-			}),
-		);
-
-		this.registerEvent(
-			this.app.vault.on("delete", (file: TAbstractFile) => {
-				let uuid = undefined;
-				if (file.extension != "md") {
-					return;
-				}
-
-				try {
-					uuid = new UUID(file.basename);
-				} catch {
-					return;
-				}
-
-				this.deleteFileMDFromUUID(uuid._uuid);
-			}),
-		);
-
-		this.registerEvent(
-			this.app.vault.on(
-				"rename",
-				(file: TAbstractFile, oldPath: string) => {
-					if (!(file instanceof TFile)) {
-						return;
-					}
-
-					const uuid = new UUID(file.basename);
-					const filemd = this.getFileMDFromUUID(uuid._uuid);
-					filemd.f = file;
-					this.setFileMD(filemd);
-				},
-			),
 		);
 
 		this.registerEvent(
@@ -4148,18 +4221,6 @@ export default class MyPlugin extends Plugin {
 			}),
 		);
 
-		this.app.workspace.on("active-leaf-change", () => {
-			return this.sneakyTabRenamer(this.app);
-		});
-
-		this.app.workspace.on("quick-preview", () => {
-			return this.sneakyTabRenamer(this.app);
-		});
-
-		this.app.workspace.on("resize", () => {
-			return this.sneakyTabRenamer(this.app);
-		});
-
 		this.registerEvent(
 			this.app.workspace.on("layout-change", () => {
 				this.startBacklinkTitleDecorator();
@@ -4192,55 +4253,51 @@ export default class MyPlugin extends Plugin {
 	}
 
 	sneakyTabRenamer(app) {
-		// @ts-ignore
-		const root = this.app.workspace.getLeaf().parent;
-
-		for (const leaf of root.children) {
-			const file = leaf.view.file;
-			if (file === undefined) {
-				continue;
+		this.app.workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
+			const file = this.getTFileFromLeaf(leaf);
+			if (Helper.isNil(file)) {
+				return;
 			}
 
-			const cache = this.app.metadataCache.getFileCache(file);
-
-			let filemd = undefined;
-			try {
-				filemd = new FileMD(file, cache);
-			} catch {
-				continue;
+			const filemd = this.getFileMDFromTFile(file);
+			if (Helper.isNil(filemd)) {
+				return;
 			}
 
 			let text = filemd.name;
 
 			if (filemd.type === "Actions") {
-				if (text === undefined) {
-					text = `(A) ${filemd.uuid} `;
-				} else if (Helper.isDateDay(text)) {
+				if (Helper.isDateDay(text)) {
 					const dt = new Date(text);
-					text = `(A) ${dayShort[dt.getDay()]}.${dt.getDate()} ${monthShort[dt.getMonth()]}`;
+					text = `(P) ${dayShort[dt.getDay()]}. ${dt.getDate()} ${monthShort[dt.getMonth()]}`;
+				} else {
+					text = `(A) ${text}`;
 				}
 			} else if (filemd.type === "Notes") {
-				if (text === undefined) {
-					text = `(N) ${filemd.uuid}`;
+				if (Helper.isDateDay(text)) {
+					const dt = new Date(text);
+					text = `(L) ${dayShort[dt.getDay()]}. ${dt.getDate()} ${monthShort[dt.getMonth()]}`;
 				} else {
 					text = `(N) ${text}`;
 				}
 			} else if (filemd.type === "Verbatims") {
-				if (text === undefined) {
-					text = `(V) ${filemd.uuid}`;
-				} else {
-					text = `(V) ${text}`;
-				}
+				text = `(V) ${text}`;
 			} else {
-				// new Notice(`Type undefined for file: ${file.path} `);
 				return;
 			}
 
 			// @ts-ignore
-			leaf.tabHeaderInnerTitleEl.innerText = text;
-			// @ts-ignore
-			leaf.tabHeaderInnerTitleEl.innerHTML = text;
-		}
+			const titleEl = leaf.tabHeaderInnerTitleEl;
+			if (Helper.isNil(titleEl)) {
+				return;
+			}
+
+			if (titleEl.textContent === text) {
+				return;
+			}
+
+			titleEl.setText(text);
+		});
 	}
 
 	getResourceName(cache: CachedMetadata): string {
@@ -4298,61 +4355,34 @@ export default class MyPlugin extends Plugin {
 		}
 	}
 
-	loadResourceNamed(name: string, path: string): boolean {
+	loadActionNamed(name: string): boolean {
 		const candidates = [];
-		for (const f of this.app.vault.getFiles()) {
-			if (f.extension != "md") {
-				continue;
+		for (const [_, filemd] of Object.entries(
+			this.getFilesMDFromType("Actions"),
+		)) {
+			if (filemd.name === name) {
+				candidates.push(filemd);
 			}
-
-			const parent = f.parent;
-			if (parent.name != path) {
-				continue;
-			}
-
-			const cache = this.app.metadataCache.getFileCache(f);
-			if (cache === null || cache === undefined) {
-				console.warn(`Note metadata is not ready: ${f} `);
-				continue;
-			}
-
-			if (cache.headings.length < 1) {
-				continue;
-			}
-
-			const _name = this.getResourceName(cache);
-			if (_name === undefined) {
-				continue;
-			}
-
-			if (_name !== name) {
-				continue;
-			}
-
-			candidates.push([f, cache]);
 		}
 
-		if (candidates === undefined) {
-			console.warn(`No match for: ${path}/${name}`);
-			return;
+		if (candidates.length === 0) {
+			return false;
+		} else if (candidates.length > 1) {
+			console.warn(`loadActionNamed: Multiple matches for: ${name}`);
 		}
 
-		if (candidates.length > 1) {
-			console.warn(`Multiple matches for: ${path}/${name}`);
-		}
-
-		this.openViewInNewTabIfNotOpened(
-			`${path}/${candidates[0][0].basename}.md`,
-		);
+		this.openViewInNewTabIfNotOpened(candidates[0].f.path);
 		return true;
 	}
 
-	loadActionNamed(name: string): boolean {
-		return this.loadResourceNamed(name, "Actions");
-	}
-
 	loadNoteNamed(name: string): boolean {
-		return this.loadResourceNamed(name, "Notes");
+		const filemd = this.findLastRevisionOf(name);
+		if (Helper.isNil(filemd)) {
+			return false;
+		}
+
+		this.openViewInNewTabIfNotOpened(filemd.f.path);
+		return true;
 	}
 
 	gotoSectionGeneric(leaf, section) {
@@ -4591,6 +4621,11 @@ export const Logging = {
 };
 
 export const Helper = {
+	getTodaysDate(): string {
+		const now = new Date();
+		return now.toISOString().slice(0, 10);
+	},
+
 	isNil(val: any): boolean {
 		return val === undefined || val === null;
 	},
