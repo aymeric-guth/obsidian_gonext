@@ -813,7 +813,7 @@ export default class MyPlugin extends Plugin {
 			"pre-conditions failed for getBuiltinsNote",
 		);
 
-		const revisions = this.getRevisionsFromName(name, true);
+		const revisions = this.getRevisionsOf(name, true);
 		if (revisions.length === 0) {
 			Logging.info(`'${name}' not found`);
 			return;
@@ -866,9 +866,9 @@ export default class MyPlugin extends Plugin {
 		return revisions;
 	}
 
-	getRevisionsFromName(name: string, mostRecentFirst: boolean): [FileMD?] {
+	getRevisionsOf(name: string, mostRecentFirst: boolean): [FileMD?] {
 		Assert.True(
-			Helper.isNotNil(name),
+			Helper.isNotNil(name) && Helper.isNotDate(name),
 			"pre-conditions failed for getRevisionsFromName",
 		);
 
@@ -890,6 +890,20 @@ export default class MyPlugin extends Plugin {
 		}
 
 		return revisions;
+	}
+
+	getLastRevisionOf(name: string): FileMD | undefined {
+		Assert.True(
+			Helper.isNotNil(name) && Helper.isNotDate(name),
+			"pre-conditions failed for getLastRevisionOf",
+		);
+
+		const candidates = this.getRevisionsOf(name, true);
+		if (candidates.length === 0) {
+			return;
+		}
+
+		return candidates[0];
 	}
 
 	getFileCacheFromUUID(_id: string): CachedMetadata {
@@ -983,7 +997,7 @@ export default class MyPlugin extends Plugin {
 
 	setFileMD(filemd: FileMD): void {
 		Assert.True(
-			!Helper.isNil(filemd) && !Helper.isNil(filemd.uuid),
+			!Helper.isNil(filemd),
 			`pre-conditions failed for setfFileMD`,
 		);
 
@@ -1002,6 +1016,7 @@ export default class MyPlugin extends Plugin {
 				this.fileMDByTypeInventory["Logs"][uuid] = filemd;
 			}
 		} else if (!name.endsWith(".")) {
+			console.log(`updating revisionsInventory:`, { filemd });
 			if (Helper.isNil(this.revisionsInventory[name])) {
 				this.revisionsInventory[name] = [filemd];
 			} else {
@@ -1900,7 +1915,7 @@ export default class MyPlugin extends Plugin {
 		const uuid = uuidv4();
 		const heading = name ?? "";
 		const path = `Notes/${uuid}.md`;
-		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP   \n- FNMT\n- FNNT\n- LAT  \n- WUT  \n- TST  \n- BT   \n- ETFA \n`;
+		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP   \n- LAT  \n`;
 		return this.app.vault.create(path, data);
 	}
 
@@ -2584,6 +2599,62 @@ export default class MyPlugin extends Plugin {
 				});
 		}, delay);
 		this.headingAliasTimers.set(path, timer);
+	}
+
+	locateSectionBoundaries(
+		filemd: FileMD,
+		section: string,
+	): [number?, number?] {
+		Assert.True(
+			Helper.isNotNil(filemd) &&
+				Helper.isNotNil(section) &&
+				[
+					"content",
+					"refs",
+					"index",
+					"resources",
+					"logs",
+					"tasks",
+					"objectives",
+					"ops",
+				].contains(section),
+			"pre-conditions failed for locateSectionBoundaries",
+		);
+
+		let found = false;
+		let offsetStart = undefined;
+		let offsetStop = undefined;
+
+		for (const heading of filemd.cache.headings) {
+			if (found && heading.level === 2) {
+				offsetStop = heading.position.start.offset - 1;
+				break;
+			}
+
+			if (
+				!found &&
+				heading.level === 2 &&
+				heading.heading.toLowerCase() === section
+			) {
+				offsetStart = heading.position.start.offset;
+				found = true;
+			}
+		}
+
+		// pas de section après la cible, on assume que la limite de la section = la fin du fichier
+		if (found && Helper.isNil(offsetStop)) {
+			console.log("stop offset infered from file size");
+			offsetStop = filemd.f.stat.size - 1;
+		} else {
+		}
+
+		Assert.False(
+			found && (Helper.isNil(offsetStart) || Helper.isNil(offsetStop)),
+			"post-conditions failed",
+		);
+
+		console.log({ found, offsetStart, offsetStop });
+		return [offsetStart, offsetStop];
 	}
 
 	locateSection(file: TFile, section: string) {
@@ -3484,7 +3555,34 @@ export default class MyPlugin extends Plugin {
 		this.addCommand({
 			id: "open-todays-log-entry",
 			name: "Open Today's Log Entry",
-			callback: () => this.openLogEntryNamed(Helper.getTodaysDate()),
+			callback: async () => {
+				const today = Helper.getTodaysDate();
+				let candidate = this.getLogEntryNamed(today);
+				const template = this.getLastRevisionOf("template log entry");
+				const [startOffset, stopOffset] = this.locateSectionBoundaries(
+					template,
+					"content",
+				);
+
+				if (Helper.isNil(candidate)) {
+					const template =
+						this.getLastRevisionOf("template log entry");
+					if (Helper.isNil(template)) {
+						// lecture du template
+					}
+
+					const createdAt = new Date().toISOString();
+					const uuid = uuidv4();
+					const name = today;
+					const path = `Notes/${uuid}.md`;
+					const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${name}\n## Content\n### healmon\n- CP   \n- LAT  \n`;
+					const filemd = await this.app.vault.create(path, data);
+
+					return;
+				}
+
+				this.openViewInNewTabIfNotOpened(candidate.f.path);
+			},
 		});
 
 		this.addCommand({
@@ -3909,53 +4007,53 @@ export default class MyPlugin extends Plugin {
 		);
 
 		///
-		this.registerEvent(
-			this.app.workspace.on(
-				"quick-preview",
-				(file: TFile, data: string) => {
-					console.log("workspace - quick-preview");
-				},
-			),
-		);
-		this.registerEvent(
-			this.app.workspace.on("resize", () => {
-				console.log("workspace - resize");
-			}),
-		);
-		this.registerEvent(
-			this.app.workspace.on(
-				"active-leaf-change",
-				(leaf: WorkspaceLeaf | null) => {
-					console.log("workspace - active-leaf-change");
-				},
-			),
-		);
-		this.registerEvent(
-			this.app.workspace.on("file-open", (file: TFile | null) => {
-				console.log("workspace - file-open");
-			}),
-		);
-		this.registerEvent(
-			this.app.workspace.on("layout-change", () => {
-				console.log("workspace - layout-change");
-			}),
-		);
-		this.registerEvent(
-			this.app.workspace.on(
-				"window-open",
-				(win: WorkspaceWindow, window: Window) => {
-					console.log("workspace - window-open");
-				},
-			),
-		);
-		this.registerEvent(
-			this.app.workspace.on(
-				"window-close",
-				(win: WorkspaceWindow, window: Window) => {
-					console.log("workspace - window-close");
-				},
-			),
-		);
+		// this.registerEvent(
+		// 	this.app.workspace.on(
+		// 		"quick-preview",
+		// 		(file: TFile, data: string) => {
+		// 			console.log("workspace - quick-preview");
+		// 		},
+		// 	),
+		// );
+		// this.registerEvent(
+		// 	this.app.workspace.on("resize", () => {
+		// 		console.log("workspace - resize");
+		// 	}),
+		// );
+		// this.registerEvent(
+		// 	this.app.workspace.on(
+		// 		"active-leaf-change",
+		// 		(leaf: WorkspaceLeaf | null) => {
+		// 			console.log("workspace - active-leaf-change");
+		// 		},
+		// 	),
+		// );
+		// this.registerEvent(
+		// 	this.app.workspace.on("file-open", (file: TFile | null) => {
+		// 		console.log("workspace - file-open");
+		// 	}),
+		// );
+		// this.registerEvent(
+		// 	this.app.workspace.on("layout-change", () => {
+		// 		console.log("workspace - layout-change");
+		// 	}),
+		// );
+		// this.registerEvent(
+		// 	this.app.workspace.on(
+		// 		"window-open",
+		// 		(win: WorkspaceWindow, window: Window) => {
+		// 			console.log("workspace - window-open");
+		// 		},
+		// 	),
+		// );
+		// this.registerEvent(
+		// 	this.app.workspace.on(
+		// 		"window-close",
+		// 		(win: WorkspaceWindow, window: Window) => {
+		// 			console.log("workspace - window-close");
+		// 		},
+		// 	),
+		// );
 
 		///
 		this.registerEvent(
@@ -4703,7 +4801,7 @@ export const Assert = {
 			}
 		}
 	},
-	False(predicate: boolean, message: string, strict = false) {
+	False(predicate: boolean, message: string, strict = true) {
 		if (predicate) {
 			if (strict) {
 				throw new ValidationError(message);
