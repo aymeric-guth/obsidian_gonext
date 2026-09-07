@@ -70,7 +70,7 @@ class UUID {
 }
 
 class FileMD {
-	public f: TFile;
+	public tfile: TFile;
 	public path: string;
 	public cache: CachedMetadata;
 	public type: string;
@@ -83,23 +83,23 @@ class FileMD {
 	public inlinks: [string?] = [];
 	public outlinks: [string?] = [];
 
-	constructor(f: TFile, cache: CachedMetadata) {
+	constructor(tfile: TFile, cache: CachedMetadata) {
 		Assert.True(
-			Helper.isNotNil(f) && Helper.isNotNil(cache),
+			Helper.isNotNil(tfile) && Helper.isNotNil(cache),
 			"pre-conditions failed for FileMD constructor",
 		);
 
-		this.f = f;
-		this.path = this.f.path;
+		this.tfile = tfile;
+		this.path = this.tfile.path;
 
 		Assert.True(!Helper.isNil(cache), "'cache' must be defined");
 		this.cache = cache;
 
-		const parent = this.f.parent;
+		const parent = this.tfile.parent;
 		Assert.True(!Helper.isNil(parent), "'parent' must be defined");
 
 		Assert.True(
-			f.extension === "md",
+			tfile.extension === "md",
 			`file must be MD\nGot f: '${this.path}'`,
 		);
 
@@ -112,12 +112,12 @@ class FileMD {
 			`f: ${this.path} type: ${this.type} not supported`,
 		);
 
-		this._uuid = new UUID(f.basename);
+		this._uuid = new UUID(tfile.basename);
 		this.uuid = this._uuid._uuid;
 		this.name = this.getResourceName(cache);
 
 		const frontmatter = this.cache.frontmatter;
-		const ctime = this.f.stat.ctime;
+		const ctime = this.tfile.stat.ctime;
 		if (
 			this.cache.frontmatter === undefined ||
 			this.cache.frontmatter.created_at === undefined
@@ -737,7 +737,7 @@ export default class MyPlugin extends Plugin {
 		Logs: {},
 		Planning: {},
 	};
-	revisionsInventory: { [name: string]: [FileMD?] } = {};
+	revisionsInventory: { [name: string]: { [uuid: string]: FileMD } } = {};
 	headingAliasTimers: Map<string, number> = new Map();
 	headingAliasSyncs: Map<string, Promise<void>> = new Map();
 	aliasSettingsSaveTimer: number = undefined;
@@ -854,11 +854,14 @@ export default class MyPlugin extends Plugin {
 	getAllRevisions(): { [name: string]: [FileMD?] } {
 		const revisions = {};
 		for (const name of Object.keys(this.revisionsInventory)) {
-			revisions[name] = this.revisionsInventory[name];
+			for (const rev of Object.values(this.revisionsInventory[name])) {
+				revisions[name].push(rev);
+			}
 
 			if (revisions[name].length > 1) {
 				revisions[name].sort(
-					(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+					(a: FileMD, b: FileMD) =>
+						b.createdAt.getTime() - a.createdAt.getTime(),
 				);
 			}
 		}
@@ -866,25 +869,29 @@ export default class MyPlugin extends Plugin {
 		return revisions;
 	}
 
-	getRevisionsOf(name: string, mostRecentFirst: boolean): [FileMD?] {
+	getRevisionsOf(name: string, mostRecentFirst: boolean): FileMD[] {
 		Assert.True(
 			Helper.isNotNil(name) && Helper.isNotDate(name),
-			"pre-conditions failed for getRevisionsFromName",
+			"pre-conditions failed for getRevisionsOf",
 		);
 
-		const revisions = this.revisionsInventory[name];
-		if (revisions === undefined) {
+		const revisionsRaw = this.revisionsInventory[name];
+		if (revisionsRaw === undefined) {
 			return [];
 		}
+
+		const revisions = Object.values(revisionsRaw);
 
 		if (revisions.length > 1) {
 			if (mostRecentFirst) {
 				revisions.sort(
-					(a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+					(a: FileMD, b: FileMD) =>
+						b.createdAt.getTime() - a.createdAt.getTime(),
 				);
 			} else {
 				revisions.sort(
-					(a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+					(a: FileMD, b: FileMD) =>
+						a.createdAt.getTime() - b.createdAt.getTime(),
 				);
 			}
 		}
@@ -1016,12 +1023,12 @@ export default class MyPlugin extends Plugin {
 				this.fileMDByTypeInventory["Logs"][uuid] = filemd;
 			}
 		} else if (!name.endsWith(".")) {
-			console.log(`updating revisionsInventory:`, { filemd });
+			// console.log(`updating revisionsInventory:`, { filemd });
 			if (Helper.isNil(this.revisionsInventory[name])) {
-				this.revisionsInventory[name] = [filemd];
-			} else {
-				this.revisionsInventory[name].push(filemd);
+				this.revisionsInventory[name] = {};
 			}
+
+			this.revisionsInventory[name][filemd.uuid] = filemd;
 		}
 	}
 
@@ -1465,8 +1472,8 @@ export default class MyPlugin extends Plugin {
 		}
 
 		const revisions = next
-			? this.getRevisionsFromName(filemd.name, false)
-			: this.getRevisionsFromName(filemd.name, true);
+			? this.getRevisionsOf(filemd.name, false)
+			: this.getRevisionsOf(filemd.name, true);
 
 		if (revisions.length === 1) {
 			new Notice(`Last Revision`);
@@ -2644,7 +2651,7 @@ export default class MyPlugin extends Plugin {
 		// pas de section après la cible, on assume que la limite de la section = la fin du fichier
 		if (found && Helper.isNil(offsetStop)) {
 			console.log("stop offset infered from file size");
-			offsetStop = filemd.f.stat.size - 1;
+			offsetStop = filemd.tfile.stat.size - 1;
 		} else {
 		}
 
@@ -2653,7 +2660,6 @@ export default class MyPlugin extends Plugin {
 			"post-conditions failed",
 		);
 
-		console.log({ found, offsetStart, offsetStop });
 		return [offsetStart, offsetStop];
 	}
 
@@ -2952,7 +2958,8 @@ export default class MyPlugin extends Plugin {
 					}
 
 					for (const node of graph[nodeId].out) {
-						const f = this.getFileFromUUID(node);
+						const filemd = this.getFileMDFromUUID(node);
+						const f = filemd.tfile;
 						if (f.parent.name != "Verbatims") {
 							q.push(node);
 						} else {
@@ -2961,7 +2968,8 @@ export default class MyPlugin extends Plugin {
 					}
 
 					for (const node of graph[nodeId].in) {
-						const f = this.getFileFromUUID(node);
+						const filemd = this.getFileMDFromUUID(node);
+						const f = filemd.tfile;
 						if (f.parent.name != "Verbatims") {
 							q.push(node);
 						} else {
@@ -3232,7 +3240,7 @@ export default class MyPlugin extends Plugin {
 					if (filemd.inTimescopedTypes()) {
 						const candidate = this.getLogEntryNamed(filemd.name);
 						if (Helper.isNotNil(candidate)) {
-							await leaf.openFile(candidate.f);
+							await leaf.openFile(candidate.tfile);
 						} else {
 							new Notice(`No Log Entry for: ${filemd.name}`);
 							return;
@@ -3240,7 +3248,7 @@ export default class MyPlugin extends Plugin {
 					} else {
 						const candidate = this.findNoteNamed(filemd.name);
 						if (Helper.isNotNil(candidate)) {
-							await leaf.openFile(candidate.f);
+							await leaf.openFile(candidate.tfile);
 						} else {
 							new Notice(
 								`No corresponding Note for: ${filemd.name}`,
@@ -3254,7 +3262,7 @@ export default class MyPlugin extends Plugin {
 							filemd.name,
 						);
 						if (Helper.isNotNil(candidate)) {
-							await leaf.openFile(candidate.f);
+							await leaf.openFile(candidate.tfile);
 						} else {
 							new Notice(`No Planning Entry for: ${filemd.name}`);
 							return;
@@ -3262,7 +3270,7 @@ export default class MyPlugin extends Plugin {
 					} else {
 						const candidate = this.findActionNamed(filemd.name);
 						if (Helper.isNotNil(candidate)) {
-							await leaf.openFile(candidate.f);
+							await leaf.openFile(candidate.tfile);
 						} else {
 							new Notice(
 								`No corresponding Action for: ${filemd.name}`,
@@ -3517,7 +3525,7 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
-				await leaf.openFile(candidate.f);
+				await leaf.openFile(candidate.tfile);
 			},
 		});
 
@@ -3542,7 +3550,7 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
-				await leaf.openFile(candidate.f);
+				await leaf.openFile(candidate.tfile);
 			},
 		});
 
@@ -3563,6 +3571,11 @@ export default class MyPlugin extends Plugin {
 					template,
 					"content",
 				);
+				const templateRaw = await this.app.vault.cachedRead(
+					template.tfile,
+				);
+
+				console.log(template);
 
 				if (Helper.isNil(candidate)) {
 					const template =
@@ -3581,7 +3594,7 @@ export default class MyPlugin extends Plugin {
 					return;
 				}
 
-				this.openViewInNewTabIfNotOpened(candidate.f.path);
+				this.openViewInNewTabIfNotOpened(candidate.tfile.path);
 			},
 		});
 
@@ -3697,7 +3710,7 @@ export default class MyPlugin extends Plugin {
 
 				const cache = filemd.cache;
 				if (Helper.isNil(cache.headings)) {
-					await this.openFileInExistingOrNewLeaf(filemd.f);
+					await this.openFileInExistingOrNewLeaf(filemd.tfile);
 					return;
 				}
 
@@ -3711,10 +3724,10 @@ export default class MyPlugin extends Plugin {
 				topics.sort((a: string, b: string) => a.localeCompare(b));
 
 				if (topics.length === 1) {
-					await this.openLogAtTopic(filemd.f, topics[0]);
+					await this.openLogAtTopic(filemd.tfile, topics[0]);
 					return;
 				} else {
-					await this.openFileInExistingOrNewLeaf(filemd.f);
+					await this.openFileInExistingOrNewLeaf(filemd.tfile);
 
 					if (topics.length === 0) {
 						return;
@@ -3722,7 +3735,7 @@ export default class MyPlugin extends Plugin {
 				}
 
 				new TopicSuggestModal(this.app, topics, (topic) => {
-					this.openLogAtTopic(filemd.f, topic).catch((error) => {
+					this.openLogAtTopic(filemd.tfile, topic).catch((error) => {
 						console.error("Unable to open log topic", error);
 						new Notice(
 							error instanceof Error
@@ -3896,7 +3909,7 @@ export default class MyPlugin extends Plugin {
 						}
 
 						const filemd = this.getFileMDFromUUID(_id);
-						file = filemd.f;
+						file = filemd.tfile;
 						Assert.True(
 							file !== undefined,
 							`getFileFromUUID: returned undefined for uuid: ${_id} `,
@@ -3948,7 +3961,7 @@ export default class MyPlugin extends Plugin {
 					await navigator.clipboard.writeText(filemd.uuid);
 				} else if (
 					Helper.isUUID(filemd.type) &&
-					filemd.f.parent.parent.name === "Assets"
+					filemd.tfile.parent.parent.name === "Assets"
 				) {
 					await navigator.clipboard.writeText(filemd.path);
 				}
@@ -4095,7 +4108,7 @@ export default class MyPlugin extends Plugin {
 
 				const uuid = new UUID(file.basename);
 				const filemd = this.getFileMDFromUUID(uuid._uuid);
-				filemd.f = file;
+				filemd.tfile = file;
 				this.setFileMD(filemd);
 			}),
 		);
@@ -4339,7 +4352,7 @@ export default class MyPlugin extends Plugin {
 			"pre-conditions failed for getActionNamed",
 		);
 
-		const revisions = this.getRevisionsFromName(name, true);
+		const revisions = this.getRevisionsOf(name, true);
 		if (revisions.length === 0) {
 			return;
 		}
@@ -4374,7 +4387,7 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		this.openViewInNewTabIfNotOpened(candidate.f.path);
+		this.openViewInNewTabIfNotOpened(candidate.tfile.path);
 	}
 
 	openLogEntryNamed(name: string): void {
@@ -4388,7 +4401,7 @@ export default class MyPlugin extends Plugin {
 			return;
 		}
 
-		this.openViewInNewTabIfNotOpened(candidate.f.path);
+		this.openViewInNewTabIfNotOpened(candidate.tfile.path);
 	}
 
 	gotoSectionGeneric(
