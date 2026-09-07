@@ -931,12 +931,24 @@ export default class MyPlugin extends Plugin {
 	deleteFileMDFromUUID(_id: string): void {
 		Assert.True(
 			!Helper.isNil(_id) && Helper.isUUID(_id),
-			`pre-conditions failed for getFileMDFromUUID`,
+			`pre-conditions failed for deleteFileMDFromUUID`,
 		);
 
 		const filemd = this.getFileMDFromUUID(_id);
 		delete this.fileMDInventory[filemd.uuid];
 		delete this.fileMDByTypeInventory[filemd.type][filemd.uuid];
+		if (filemd.getSubtype() === "log entry") {
+			delete this.fileMDByTypeInventory["Logs"][filemd.uuid];
+		} else if (filemd.getSubtype() === "planning entry") {
+			delete this.fileMDByTypeInventory["Planning"][filemd.uuid];
+		}
+
+		if (
+			Helper.isNotNil(this.revisionsInventory[filemd.name]) &&
+			Helper.isNotNil(this.revisionsInventory[filemd.name][filemd.uuid])
+		) {
+			delete this.revisionsInventory[filemd.name][filemd.uuid];
+		}
 	}
 
 	getFileMDFromUUID(_id: string): FileMD | undefined {
@@ -3566,32 +3578,41 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				const today = Helper.getTodaysDate();
 				let candidate = this.getLogEntryNamed(today);
-				const template = this.getLastRevisionOf("template log entry");
-				const [startOffset, stopOffset] = this.locateSectionBoundaries(
-					template,
-					"content",
-				);
-				const templateRaw = await this.app.vault.cachedRead(
-					template.tfile,
-				);
-
-				console.log(template);
+				console.log(candidate);
 
 				if (Helper.isNil(candidate)) {
 					const template =
 						this.getLastRevisionOf("template log entry");
-					if (Helper.isNil(template)) {
-						// lecture du template
+					let templateText = "";
+
+					if (Helper.isNotNil(template)) {
+						const [startOffset, stopOffset] =
+							this.locateSectionBoundaries(template, "content");
+						const templateRaw = await this.app.vault.cachedRead(
+							template.tfile,
+						);
+						// on supprime ## content/\n
+						templateText = templateRaw.substring(
+							startOffset + 11,
+							stopOffset,
+						);
 					}
 
 					const createdAt = new Date().toISOString();
 					const uuid = uuidv4();
 					const name = today;
 					const path = `Notes/${uuid}.md`;
-					const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${name}\n## Content\n### healmon\n- CP   \n- LAT  \n`;
-					const filemd = await this.app.vault.create(path, data);
-
-					return;
+					const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${name}\n## Content\n${templateText}`;
+					const tfile = await this.app.vault.create(path, data);
+					Assert.True(
+						Helper.isNotNil(tfile),
+						"this.app.vault.create returned nil, this should not happen",
+					);
+					candidate = this.getFileMDFromTFile(tfile);
+					Assert.True(
+						Helper.isNotNil(candidate),
+						"getFileMDFromTFile retruned nil, this should not happen",
+					);
 				}
 
 				this.openViewInNewTabIfNotOpened(candidate.tfile.path);
@@ -4088,6 +4109,7 @@ export default class MyPlugin extends Plugin {
 				if (file.extension != "md") {
 					return;
 				}
+				Logging.info({ file });
 
 				let uuid = undefined;
 				try {
@@ -4095,6 +4117,7 @@ export default class MyPlugin extends Plugin {
 				} catch {
 					return;
 				}
+				Logging.info({ uuid });
 
 				this.deleteFileMDFromUUID(uuid._uuid);
 			}),
