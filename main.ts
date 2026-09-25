@@ -937,10 +937,14 @@ export default class MyPlugin extends Plugin {
 		const filemd = this.getFileMDFromUUID(_id);
 		delete this.fileMDInventory[filemd.uuid];
 		delete this.fileMDByTypeInventory[filemd.type][filemd.uuid];
-		if (filemd.getSubtype() === "log entry") {
-			delete this.fileMDByTypeInventory["Logs"][filemd.uuid];
-		} else if (filemd.getSubtype() === "planning entry") {
-			delete this.fileMDByTypeInventory["Planning"][filemd.uuid];
+
+		switch (filemd.getSubtype()) {
+			case "log entry":
+				delete this.fileMDByTypeInventory["Logs"][filemd.uuid];
+				break;
+			case "planning entry":
+				delete this.fileMDByTypeInventory["Planning"][filemd.uuid];
+				break;
 		}
 
 		if (
@@ -968,17 +972,20 @@ export default class MyPlugin extends Plugin {
 
 	getFileMDFromTFile(file: TFile): FileMD {
 		Assert.True(
-			!Helper.isNil(file) &&
-				!Helper.isNil(file.basename) &&
+			Helper.isNotNil(file) &&
+				Helper.isNotNil(file.basename) &&
 				Helper.isUUID(file.basename),
 			`pre-conditions failed for getFileMDFromTFile`,
 		);
+
 		const uuid = new UUID(file.basename);
 		const filemd = this.fileMDInventory[uuid._uuid];
-		if (filemd === undefined) {
-			console.warn(`getFileMDFromTFile undefined for file: ${file.path}`);
-			return;
-		}
+
+		// if TFile exists FileMD should exist
+		Assert.True(
+			Helper.isNotNil(filemd),
+			`post-conditions failed for GetFileMDFromTFile ${uuid._uuid}`,
+		);
 
 		return filemd;
 	}
@@ -1035,7 +1042,6 @@ export default class MyPlugin extends Plugin {
 				this.fileMDByTypeInventory["Logs"][uuid] = filemd;
 			}
 		} else if (!name.endsWith(".")) {
-			// console.log(`updating revisionsInventory:`, { filemd });
 			if (Helper.isNil(this.revisionsInventory[name])) {
 				this.revisionsInventory[name] = {};
 			}
@@ -1934,7 +1940,7 @@ export default class MyPlugin extends Plugin {
 		const uuid = uuidv4();
 		const heading = name ?? "";
 		const path = `Notes/${uuid}.md`;
-		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP   \n- LAT  \n`;
+		const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${heading}\n## Content\n### healmon\n- CP  \n- LAT  \n`;
 		return this.app.vault.create(path, data);
 	}
 
@@ -2662,7 +2668,6 @@ export default class MyPlugin extends Plugin {
 
 		// pas de section après la cible, on assume que la limite de la section = la fin du fichier
 		if (found && Helper.isNil(offsetStop)) {
-			console.log("stop offset infered from file size");
 			offsetStop = filemd.tfile.stat.size - 1;
 		} else {
 		}
@@ -3578,7 +3583,7 @@ export default class MyPlugin extends Plugin {
 			callback: async () => {
 				const today = Helper.getTodaysDate();
 				let candidate = this.getLogEntryNamed(today);
-				console.log(candidate);
+				// ok, at this point
 
 				if (Helper.isNil(candidate)) {
 					const template =
@@ -3594,25 +3599,21 @@ export default class MyPlugin extends Plugin {
 						// on supprime ## content/\n
 						templateText = templateRaw.substring(
 							startOffset + 11,
-							stopOffset,
+							stopOffset + 1,
 						);
 					}
 
 					const createdAt = new Date().toISOString();
 					const uuid = uuidv4();
-					const name = today;
 					const path = `Notes/${uuid}.md`;
-					const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${name}\n## Content\n${templateText}`;
+					const data = `---\nuuid: "${uuid}"\ncreated_at: "${createdAt}"\n---\n# ${today}\n## Content\n${templateText}`;
 					const tfile = await this.app.vault.create(path, data);
 					Assert.True(
 						Helper.isNotNil(tfile),
 						"this.app.vault.create returned nil, this should not happen",
 					);
+
 					candidate = this.getFileMDFromTFile(tfile);
-					Assert.True(
-						Helper.isNotNil(candidate),
-						"getFileMDFromTFile retruned nil, this should not happen",
-					);
 				}
 
 				this.openViewInNewTabIfNotOpened(candidate.tfile.path);
@@ -4400,6 +4401,9 @@ export default class MyPlugin extends Plugin {
 	}
 
 	openPlanningEntryNamed(name: string): void {
+		console.log("openPlanningEntryNamed");
+		console.log(name);
+
 		Assert.True(
 			!Helper.isNil(name),
 			"pre-conditions failed for openPlanningEntryNamed",
@@ -4821,7 +4825,7 @@ export const Helper = {
 };
 
 class ValidationError extends Error {
-	constructor(message) {
+	constructor(message: string) {
 		super(message); // (1)
 		this.name = "ValidationError"; // (2)
 	}
@@ -4837,6 +4841,7 @@ export const Assert = {
 			}
 		}
 	},
+
 	False(predicate: boolean, message: string, strict = true) {
 		if (predicate) {
 			if (strict) {
