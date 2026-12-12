@@ -25,7 +25,7 @@ const {
 	Illumination,
 } = Astronomy;
 
-const INDEX_NOTE_PATH = "Notes/eec0a297-982c-471c-9748-4943ec45fe94.md";
+const INDEX_NOTE_PATH = "Notes/f1ebc330-aa0a-47b6-83a2-d960a58ba8ad.md";
 const LINK_TOPIC_TO_NODE_EXCLUDED_UUIDS = new Set<string>([
 	// Add node UUIDs here.
 ]);
@@ -806,6 +806,9 @@ export default class MyPlugin extends Plugin {
 					"index",
 					"journal",
 					"planning",
+					"projects",
+					"clients",
+					"relations",
 					"next actions",
 					"waiting for",
 					"someday maybe",
@@ -3669,6 +3672,24 @@ export default class MyPlugin extends Plugin {
 					actions: "tasks",
 				});
 			},
+		});
+
+		this.addCommand({
+			id: "open-projects",
+			name: "Open Projects",
+			callback: () => this.openBuiltinsNote("projects"),
+		});
+
+		this.addCommand({
+			id: "open-clients",
+			name: "Open Clients",
+			callback: () => this.openBuiltinsNote("clients"),
+		});
+
+		this.addCommand({
+			id: "open-relations",
+			name: "Open Relations",
+			callback: () => this.openBuiltinsNote("relations"),
 		});
 
 		this.addCommand({
